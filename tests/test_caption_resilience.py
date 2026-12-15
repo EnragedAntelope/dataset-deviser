@@ -49,7 +49,7 @@ def fake_captioner(monkeypatch: pytest.MonkeyPatch):
 
         def caption(self, path: Path, **kw) -> str:
             calls.append(path)
-            if path.name == _Stub.fail_on:
+            if _Stub.fail_on in (path.name, "*"):
                 raise _Boom()
             return f"a photo of {path.stem}"
 
@@ -82,9 +82,9 @@ def test_on_item_receives_the_finalized_caption(tmp_path: Path, fake_captioner) 
     assert seen[0].startswith("spkc0rn")
 
 
-def test_a_mid_batch_failure_keeps_the_captions_already_written(
-    tmp_path: Path, fake_captioner
-) -> None:
+def test_one_refused_image_does_not_end_the_batch(tmp_path: Path, fake_captioner) -> None:
+    # The resume path skips captioned images, so a batch that stopped at a refused
+    # image would hit it first on every retry and never caption the rest.
     stub, _ = fake_captioner
     stub.fail_on = "03.png"
     images = _images(tmp_path, 5)
@@ -94,18 +94,26 @@ def test_a_mid_batch_failure_keeps_the_captions_already_written(
         img.with_suffix(".txt").write_text(caption, encoding="utf-8")
         written.append(img)
 
-    with pytest.raises(_Boom):
+    with pytest.raises(RuntimeError, match=r"1 image\(s\) failed: 03\.png"):
         C.caption_images(images, "gemini-flash", on_item=persist)
 
-    assert written == images[:3]
-    assert all(p.with_suffix(".txt").exists() for p in images[:3])
-    assert not any(p.with_suffix(".txt").exists() for p in images[3:])
+    assert written == [p for p in images if p.name != "03.png"]
+    assert not images[3].with_suffix(".txt").exists()
+
+
+def test_a_down_captioner_stops_after_a_streak(tmp_path: Path, fake_captioner) -> None:
+    # No key, no quota, no network: every image fails, so stop early with the real error.
+    stub, calls = fake_captioner
+    stub.fail_on = "*"
+    with pytest.raises(_Boom):
+        C.caption_images(_images(tmp_path, 6), "gemini-flash")
+    assert len(calls) == C.CAPTION_FAIL_STREAK
 
 
 def test_the_model_is_still_freed_when_a_batch_fails(tmp_path: Path, fake_captioner) -> None:
     stub, _ = fake_captioner
     stub.fail_on = "00.png"
-    with pytest.raises(_Boom):
+    with pytest.raises(RuntimeError):
         C.caption_images(_images(tmp_path, 2), "gemini-flash", on_item=lambda p, c: None)
     assert stub.unloaded
 

@@ -452,6 +452,62 @@ def _has_caption(image: Path) -> bool:
     return image.with_suffix(".txt").exists() and bool(read_caption(image))
 
 
+# Captioners state absences despite the instruction not to, and the absent thing's
+# words then train into the caption: "a photograph, not a render or black-and-white"
+# puts "render" into a photo's caption, and a headshot's "no visible clothing" reads
+# as nudity. Anchored to medium and clothing words: "not smiling" is a real description.
+_MEDIUM = (r"(?:an? )?(?:3d render|render|cgi image|film still|film frame|"
+           r"black[- ]and[- ]white(?: photo(?:graph)?)?|illustration|painting|drawing|"
+           r"cartoon|photo(?:graph)?)")
+_NEGATED_MEDIUM = re.compile(
+    rf",? (?:not|rather than) {_MEDIUM}(?:,? (?:or|and|nor) {_MEDIUM})*(?=[.,;])", re.I)
+_WEAR = r"(?:clothing|clothes|garments?|attire)"
+_NO_WEAR_SENTENCE = re.compile(
+    rf"(?<=\. )(?:[\w ]{{1,40}} wears no (?:visible )?{_WEAR}|No (?:visible )?{_WEAR})[^.]*\.\s*",
+    re.I)
+_NO_WEAR_CLAUSE = re.compile(
+    rf",? (?:and (?:s?he wears )?|with )no (?:visible )?{_WEAR}[^.,;]*", re.I)
+
+
+def strip_absences(text: str) -> str:
+    """Remove negated-medium and no-clothing clauses from a prose caption."""
+    text = _NEGATED_MEDIUM.sub("", text)
+    return _NO_WEAR_CLAUSE.sub("", _NO_WEAR_SENTENCE.sub("", text)).strip()
+
+
+_MONO_WORDS = re.compile(r"black[- ]and[- ]white|monochrome|gr[ae]yscale|sepia", re.I)
+
+
+def tone_sentence(image: Path, caption: str) -> str:
+    """A sentence naming a black-and-white or sepia image whose caption doesn't.
+
+    Unnamed, a character or concept LoRA learns "sometimes grey" as part of the
+    trigger (captioners often leave it out).
+    """
+    from studio.quality import tone
+
+    if _MONO_WORDS.search(caption):
+        return ""
+    try:
+        t = tone(image)
+    except Exception:  # an unreadable image already failed captioning
+        return ""
+    return "" if t == "colour" else f"The image is {t}."
+
+
+# Consecutive failures that mean the captioner itself is down (no key, no quota,
+# no network), not one image it refuses: stop instead of failing every image.
+CAPTION_FAIL_STREAK = 3
+
+
+class CaptionFailures(RuntimeError):
+    """The batch finished but some images got no caption; `items` are the rest."""
+
+    def __init__(self, message: str, items: list[tuple[Path, str]]) -> None:
+        super().__init__(message)
+        self.items = items
+
+
 def finalize_caption(raw: str, trigger: str, character_name: str, aliases: list[str],
                      style: str = "prose", dataset_type: str = "character") -> str:
     """Apply the dataset caption template: trigger first, consistent naming.
@@ -468,7 +524,7 @@ def finalize_caption(raw: str, trigger: str, character_name: str, aliases: list[
     """
     if style in ("tags", "e621"):
         return _finalize_tags(raw, trigger)
-    caption = raw
+    caption = strip_absences(raw)
     if dataset_type == "character" and character_name:
         # Replace generic nouns the VLM used for the subject with the real name
         for alias in aliases:
@@ -505,7 +561,7 @@ def caption_images(
     blacklist: str = "",
     dataset_type: str = "character",
     sparse: bool = False,
-    on_item: Callable[[Path, str], None] | None = None,
+    on_item: Callable[[Path, str], object] | None = None,
     should_stop: Callable[[], bool] | None = None,
     identity: str = "identity",
 ) -> list[tuple[Path, str]]:
@@ -561,6 +617,8 @@ def caption_images(
         progress(f"Captioning via {cap.spec.label}...")
 
     items: list[tuple[Path, str]] = []
+    failed: list[tuple[str, BaseException]] = []
+    streak = 0
     try:
         for i, p in enumerate(images, 1):
             # Between-image stop. Checked BEFORE the call so a cloud captioner is
@@ -572,16 +630,37 @@ def caption_images(
                          f"and run again to finish the rest.")
                 break
             progress(f"Captioning {i}/{len(images)}: {p.name}")
-            raw = cap.caption(p, subject=subject, style=style,
-                              dataset_type=dataset_type, sparse=sparse, identity=identity)
+            # One image the captioner refuses (a content block, a corrupt file) must
+            # not end the batch: the resume path skips captioned images, so it would
+            # hit the same image first every time and never reach the rest.
+            try:
+                raw = cap.caption(p, subject=subject, style=style,
+                                  dataset_type=dataset_type, sparse=sparse, identity=identity)
+            except Exception as e:
+                failed.append((p.name, e))
+                streak += 1
+                progress(f"  FAILED {p.name}: {config.friendly_api_error(e)}")
+                if streak >= CAPTION_FAIL_STREAK:
+                    raise
+                continue
+            streak = 0
             cap_text = finalize_caption(raw, trigger, character_name, SUBJECT_ALIASES,
                                         style=style, dataset_type=dataset_type)
+            # Not for Style: there a monochrome look IS what the trigger should learn.
+            if style not in ("tags", "e621") and dataset_type != "style":
+                cap_text = " ".join(filter(None, (cap_text, tone_sentence(p, cap_text))))
             # Drop noisy tags before affixes so a fixed prefix/suffix survives.
             cap_text = drop_blacklisted_tags(cap_text, drop, style)
             final = apply_affixes(cap_text, prefix, suffix, style)
             items.append((p, final))
             if on_item is not None:
                 on_item(p, final)
+        if failed:
+            names = ", ".join(n for n, _ in failed[:5])
+            more = f" and {len(failed) - 5} more" if len(failed) > 5 else ""
+            raise CaptionFailures(
+                f"{len(failed)} image(s) failed: {names}{more} "
+                f"({config.friendly_api_error(failed[-1][1])})", items)
     finally:
         cap.unload()
     return items
@@ -617,12 +696,13 @@ def caption_folder(
     images = only if only else list_images(folder)
     if not images:
         raise RuntimeError(f"No images found in {folder}")
+    # Written as they arrive, so a failure late in the batch keeps the paid-for rest.
     items = caption_images(images, captioner_key, character_name, trigger, progress,
                            model_override=model_override, spec_overrides=spec_overrides,
                            style=style, prefix=prefix, suffix=suffix,
                            skip_existing=skip_existing, blacklist=blacklist,
-                           dataset_type=dataset_type, sparse=sparse, identity=identity)
-    for img, caption in items:
-        img.with_suffix(".txt").write_text(caption, encoding="utf-8")
+                           dataset_type=dataset_type, sparse=sparse, identity=identity,
+                           on_item=lambda img, c: img.with_suffix(".txt").write_text(
+                               c, encoding="utf-8"))
     progress(f"Wrote {len(items)} .txt sidecar(s) in {folder}")
     return items

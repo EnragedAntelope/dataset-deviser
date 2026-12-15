@@ -433,6 +433,25 @@ quietly gets someone else's value.
   immediately. Any future batch stage over a paid API needs the same shape. Quick build Finish
   and `cli build` (`pipeline.build_finish`) skipped it until 0.22.1 and lost every caption to
   one failure; they now persist per item too and the error names how many were saved.
+- **One refused image must not end a caption batch (0.23.0).** Gemini answers some images with
+  a `PROHIBITED_CONTENT` block every time. `caption_images` used to raise on it, and since
+  "Skip already-captioned" resumes from the same image, the batch could never get past it.
+  Each image is now its own try: a failure is logged and skipped, and the batch raises
+  `CaptionFailures` at the end with the captioned items attached. Three failures in a row
+  (`CAPTION_FAIL_STREAK`) still stop at once with the original error: that is a down service or
+  a bad key, not one image. Quick build Finish and `cli build` export around the failures and
+  say how many were left out.
+- **Captioners state absences no matter what the prompt says.** "Not a drawing", "no visible
+  clothing", "she wears nothing": every VLM tried does it, and each named thing becomes a word
+  the trigger learns. `captioner.strip_absences` removes those clauses from prose captions after
+  the fact (tags pass through untouched). Prompt wording alone did not stop it.
+- **Black-and-white and sepia shots need a caption sentence.** A monochrome tile that is not
+  captioned as one teaches the trigger "sometimes grey". `quality.tone` tells colour from
+  B&W/sepia by the 95th percentile of channel spread, not the mean: the mean flagged a sixth of
+  real colour shots that sat on grey backdrops, while p95 kept every one of them above the
+  threshold. ③ appends "The image is black and white." (or sepia) to prose captions of
+  character and concept sets, unless the caption already says so; style sets are left alone,
+  since there the monochrome may be the style.
 - **The generated shots' medium was hard-coded, so an illustrated reference came back
   photographic.** A user reported it and it was a real defect, not a missing feature:
   `_build_local_prompt` appended `"photorealistic, consistent identity"` to every non-angle
@@ -976,7 +995,10 @@ quietly gets someone else's value.
   30-55 for Fizgig's others per its docs). Plain epochs undertrain a small set (24 images × 16
   epochs = 384 steps), so **Repeats = 0 means auto**: `suggested_repeats()` picks the repeats
   that bring the run near `target_steps` (n × 75, clamped 1000-4000 - the old steps rule, now a
-  target). Fizgig aims at `FIZGIG_TARGET_STEPS` (800) instead: its adaptive LR learns a
+  target). A model preset can carry its own `target_steps`, which wins (0.23.0: Krea 2 aims at
+  2000 on both ai-toolkit and Fizgig, because a 2000-step Krea 2 character run scored
+  0.672 against 0.619 at 800 in a same-subject A/B; more steps helped, a larger resolution did
+  not). Fizgig's other presets aim at `FIZGIG_TARGET_STEPS` (800): its adaptive LR learns a
   character in 560-890 steps, and the Fizgig Krea 2 preset is rank 32 / alpha 32 at 12 epochs,
   the recipe that trained a long run of Krea 2 character LoRAs and beat LoKr and Prodigy in an
   A/B (0.22.0; it was the GUI default, rank 8 at 30 epochs, repeats always 1). Most sets still
@@ -1035,7 +1057,10 @@ quietly gets someone else's value.
   the image edge the face points to: "seen directly from the right side" drew the same
   left-facing profile as the sad shot on Fibo, while "turned toward the right/left edge of the
   image" gave opposite sides on Fibo and Qwen (live check, two seeds). Both models land between
-  three-quarter and full profile.
+  three-quarter and full profile. Since 0.23.0 the "surprised" close-up is a calm neutral front
+  view with the lips closed: in the krea2 A/B a face set with unsmiling, neutral slots scored
+  0.692 against 0.648 without them, and a LoRA trained on smiles and open mouths draws them
+  everywhere.
   ②'s coverage panel counts the kept shots by framing, turnaround view, expression and outfit
   from the plan's own fields, labelled "requested, not verified" (imported photos count as
   unknown). Dominance is checked on the turnaround views and expressions only, and only for a
@@ -1262,7 +1287,10 @@ grouped by stage. Milestone versions are noted only where they explain a design 
   musubi-tuner, Fizgig; epochs + auto repeats + multi-resolution buckets derived from the dataset
   with a live exposure line; caption/model sanity check; a validation pack (8 type-aware prompts
   at one seed, a guide, a score sheet). Nothing is ever launched — configs + the run command are
-  shown.
+  shown. Since 0.23.0 the ai-toolkit Krea 2 preset follows the best-scoring community config
+  from the krea2 runs (rank 32, lr 2e-4, EMA 0.99, cached text embeddings, a 2000-step target,
+  `trigger_word` set from the header), each verified by loading the YAML through ai-toolkit's
+  own config classes; the Fizgig Krea 2 preset adds `--log_per_image_loss --per_image_lr`.
 
 The **CLI** mirrors every stage (`preprocess`/`generate`/`caption`/`lint`/`export`/`build`) with
 the same options and the same shared seams (`resolve_captioner_config`, `merge_tagger_overrides`,
@@ -1389,6 +1417,16 @@ ordered by benefit-to-cost.
   Stripping on export would re-encode (a quality cost) or need a lossless EXIF rewrite; a warning
   in the publish step that names the files carrying GPS is the cheap half. Noted in the 0.22.1
   audit; not built.
+- **More trainer targets and presets (⑤).** From the krea2-lora-pipeline work (2026-12): a
+  OneTrainer target (its Krea 2 run needed `compile` off), ai-toolkit presets for MOSS-Image and
+  MiniMax H3, and a MOSS-style caption suffix (a texture sentence that keeps a rendering look out
+  of the trigger; ③'s caption suffix already covers it by hand). Port when a user trains those.
+- **Face-subset export (④).** A face-heavy subset with several unsmiling, neutral-expression
+  slots beat the same set without them in the krea2 A/B (0.692 vs 0.648). 0.23.0 swapped the
+  "surprised" close-up for a calm neutral one; a dedicated face-subset export is the bigger half.
+- **Gemini sparkle check (② curate).** Gemini sometimes adds a sparkle/star artifact in a corner.
+  The krea2 detector needs OpenCV, which this repo does not depend on; a numpy-only version or
+  an optional extra would be needed.
 - **Fizgig look-score report (⑤).** Fizgig writes `fizgig_look_scores.json` per run; reading it
   back into a per-epoch report beside `validation_scores.csv` would close the pick-the-epoch loop.
 - **Exact CLIP token count (③/④).** The 77-token warning is a tokenizer-free estimate; loading the
@@ -1591,9 +1629,10 @@ Style/Concept release):
   reads the write token only from `HF_TOKEN` (never persisted). It uploads every image in the
   dataset folder to a remote host — the in-app notice states the user is responsible for the rights
   to that content and for HF's terms. Once uploaded, content may be cached/indexed even if later
-  deleted. Since 0.22.1 `hf_publish.LOCAL_ONLY` keeps `metadata.json`, the Train tab's configs and
+  deleted. Since 0.22.1 `LOCAL_ONLY` keeps `metadata.json`, the Train tab's configs and
   `validation/`, and `.lora-studio/` off the Hub: they hold absolute local paths (the user's
-  account name and folder layout). Images, captions, `metadata.jsonl` and `README.txt` go up.
+  account name and folder layout). Since 0.23.0 the list lives in `package.py` and the export
+  zip leaves the same files out, since a zip is made to be shared. Images, captions, `metadata.jsonl` and `README.txt` go up.
   Images exported verbatim keep their own EXIF (a JPEG straight from a phone can carry GPS); Preprocess's
   PNGs carry only the `dd_source` chunk (source file name, size, capture time). See Future ideas.
 - Local model weights come from Hugging Face as safetensors; the WD/Z3D taggers download an ONNX

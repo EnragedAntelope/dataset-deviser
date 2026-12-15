@@ -188,7 +188,7 @@ def generate_shots(
                     progress(f"  (isolation skipped: {e})")
             results.append(GenResult(shot, out, seed))
             done[shot.id] = out
-        except GenerationError as e:
+        except Exception as e:  # e.g. an unreadable reference: fail one shot, not the run
             progress(f"  FAILED: {e}")
             results.append(GenResult(shot, None, seed, error=str(e)))
     ok = sum(1 for r in results if r.path)
@@ -312,7 +312,7 @@ def build_finish(
 
     Returns the dataset folder and the train command ("" without a trainer).
     """
-    from studio.captioner import caption_images, resolve_captioner_config
+    from studio.captioner import CaptionFailures, caption_images, resolve_captioner_config
     from studio.package import package_dataset
 
     # Without this the custom endpoint arrives with no base URL (the ③ tab and
@@ -332,6 +332,12 @@ def build_finish(
                                style=caption_style, prefix=prefix, suffix=suffix,
                                blacklist=drop_tags, dataset_type=dataset_type, sparse=sparse,
                                identity=identity, on_item=persist)
+    except CaptionFailures as e:
+        if not e.items:
+            raise
+        # A few refused images leave a smaller dataset, not no dataset.
+        progress(f"⚠️ {e} - exporting the {len(e.items)} captioned image(s) without them.")
+        items = e.items
     except Exception as e:
         if not written:
             raise

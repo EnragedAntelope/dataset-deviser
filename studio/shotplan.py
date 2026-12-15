@@ -70,6 +70,8 @@ _FRAMING = {"pose-arms-raised": "waist-up", "pose-looking-back": "waist-up",
 #   are full profiles and one a three-quarter view: in the full-body turnaround
 #   the face is too small to teach a side-view likeness, and a set without close
 #   profiles trains a LoRA that turns a profile prompt back toward the camera.
+#   One is a calm front view: the resting face is the likeness, and a set of only
+#   expressive close-ups scored lower (an unsmiling-slots A/B, 2026-12).
 # - Framing tiers: two poses are waist-up and two close-ups are tight face crops
 #   (see _FRAMING), so the set isn't only full body plus one close-up distance.
 # - Total: 24 shots (down from 28) while improving per-shot diversity.
@@ -252,12 +254,12 @@ _SHOTS = [
         "lit by dramatic hard side lighting against a dark background",
     ),
     (
-        "surprised",
+        "neutral",
         "emotion",
-        "a close-up of the face and upper shoulders, with wide eyes and raised eyebrows, mouth open in surprise",
-        "a close-up of the face and upper shoulders, surprised expression",
+        "a close-up of the head and shoulders facing the camera directly, with a calm, relaxed expression and the lips gently closed",
+        "a close-up of the head and shoulders facing the camera directly, calm relaxed expression",
         "",
-        "surprised",
+        "neutral",
         "in a warmly lit interior room",
     ),
     (

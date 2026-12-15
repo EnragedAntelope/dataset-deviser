@@ -5,6 +5,7 @@ never to delete or block them:
 
 - **sharpness** (variance of the Laplacian) -> "blurry"
 - **exposure/contrast** (mean and spread of luminance) -> "dark"/"bright"/"low contrast"
+- **tone** (channel spread) -> "black and white"/"sepia"
 
 These are honest heuristics, not a semantic framing model: they catch the common
 "something's off with this shot" cases without a heavy dependency. Semantic
@@ -61,6 +62,26 @@ def exposure(path: Path) -> tuple[float, float]:
     return float(gray.mean()), float(gray.std())
 
 
+# |R-G| + |G-B| per pixel on a 96 px copy: an image is mono when even its 95th
+# percentile stays under MONO_SPREAD. The percentile, not the mean: a colourful
+# subject on a big grey studio backdrop averages under 12 (31 of 181 real shots
+# did), while its p95 never fell below 21. Mean R-B then splits warm/tinted mono
+# (sepia) from neutral grey. Strong sepia reads as colour and is missed (safe side).
+MONO_SPREAD = 12
+SEPIA_WARM = 5
+
+
+def tone(path: Path) -> str:
+    """"colour", "black and white" or "sepia"."""
+    with Image.open(path) as im:
+        im.draft("RGB", (256, 256))  # JPEG: decode at reduced size, it's only 96 px
+        a = np.asarray(im.convert("RGB").resize((96, 96)), dtype=np.float32)
+    spread = np.abs(a[..., 0] - a[..., 1]) + np.abs(a[..., 1] - a[..., 2])
+    if np.percentile(spread, 95) >= MONO_SPREAD:
+        return "colour"
+    return "sepia" if abs(float((a[..., 0] - a[..., 2]).mean())) >= SEPIA_WARM else "black and white"
+
+
 def composition_flags(path: Path) -> list[str]:
     """Advisory exposure/contrast labels for a shot (empty = nothing notable).
 
@@ -75,4 +96,6 @@ def composition_flags(path: Path) -> list[str]:
         flags.append("bright")
     if std <= settings.low_contrast_threshold:
         flags.append("low contrast")
+    if (t := tone(path)) != "colour":
+        flags.append(t)  # in a colour set it teaches the trigger "sometimes grey"
     return flags

@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from studio.config import settings
+from studio.package import LOCAL_ONLY  # shared with the export zip
 
 
 class HFPublishError(Exception):
@@ -27,11 +28,6 @@ class HFPublishError(Exception):
     translates it at the boundary.
     """
 
-
-# Files that stay on this machine: metadata.json and the Train configs hold absolute local
-# paths (the user's account name, folder layout); the hand-off sidecar is local state.
-# The images, captions, metadata.jsonl and README.txt are the dataset.
-LOCAL_ONLY = ["metadata.json", ".lora-studio/*", "validation/*", "*.yaml", "*.toml"]
 
 # owner/name or a bare name; HF allows letters, digits, '-', '_', '.'.
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$")
