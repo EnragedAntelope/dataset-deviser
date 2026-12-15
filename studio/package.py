@@ -58,6 +58,37 @@ def _write_image(src: Path, dst: Path) -> None:
         im.convert("RGBA" if "A" in im.getbands() else "RGB").save(dst, "PNG")
 
 
+def gps_tagged(images: Iterable[Path]) -> list[str]:
+    """Names of the images whose EXIF carries a GPS location.
+
+    Export copies JPEG/WebP bytes verbatim, so a phone photo that skipped Preprocess
+    keeps where it was taken, and a zip or an HF publish shares it. Preprocess PNGs
+    carry none.
+    """
+    from PIL import Image
+
+    names = []
+    for img in images:
+        try:
+            with Image.open(img) as im:
+                if im.getexif().get_ifd(0x8825):  # GPSInfo IFD
+                    names.append(img.name)
+        except Exception:  # an unreadable file is no location leak
+            continue
+    return names
+
+
+def gps_warning(images: Iterable[Path]) -> str:
+    """One warning line naming the GPS-tagged images, or ""."""
+    names = gps_tagged(images)
+    if not names:
+        return ""
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return (f"{len(names)} image(s) carry a GPS location in their EXIF: "
+            f"{', '.join(names[:5])}{more}. A zip or an HF publish shares it. Run them "
+            f"through Preprocess (it writes clean PNGs) or remove the location first.")
+
+
 @dataclass
 class ExportResolution:
     """Classification of candidate export images by caption sidecar state."""

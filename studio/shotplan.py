@@ -33,7 +33,7 @@ class Shot(BaseModel):
     # Concept plan:   "angle" | "framing" | "context".
     # Only "angle" is special downstream (the "isolate angle shots" option).
     kind: str
-    local_prompt: str  # Qwen-Image 2.1 instruction (same shape as cloud_prompt)
+    local_prompt: str  # local engine (Fibo 2.0 / Qwen-Image 2.1) instruction, same shape as cloud_prompt
     cloud_prompt: str  # plain-English instruction for Nano Banana
     # Rear views hallucinate when generated straight from a front reference;
     # chain them off a generated side view instead (stepwise rotation).
@@ -58,7 +58,7 @@ _FRAMING = {"pose-arms-raised": "waist-up", "pose-looking-back": "waist-up",
             "emotion-smiling": "tight-face", "emotion-confident": "tight-face"}
 
 
-# Each tuple is: (id_suffix, kind, local phrase for Qwen-Image 2.1, plain-English
+# Each tuple is: (id_suffix, kind, local-engine phrase, plain-English
 # description for Gemini, chain_from, emotion, setting).
 #
 # Design goals:
@@ -516,7 +516,7 @@ def _build_local_prompt(
     kind: str, phrase: str, setting: str, emotion: str,
     outfit: str = "", subject: str = "subject", style: ShotStyle | None = None
 ) -> str:
-    """Build the ComfyUI / Qwen-Image 2.1 prompt.
+    """Build the local ComfyUI prompt (Fibo 2.0 / Qwen-Image 2.1).
 
     Same sentence as the cloud prompt, with one difference: close-up shots keep
     their setting. Without it every close-up came back on the reference's own

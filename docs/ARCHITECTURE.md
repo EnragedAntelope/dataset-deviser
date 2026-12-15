@@ -1267,8 +1267,9 @@ grouped by stage. Milestone versions are noted only where they explain a design 
   crop, resize to target long-side, EXIF rotation applied. Optional alpha (RGBA) cutout output (builtin backend
   only) for external compositing workflows.
 - **② Generate & curate** — curated 24-shot Character plan (angles/poses/emotions/settings) or
-  18-shot Concept plan (turnaround/framing/context), Qwen-Image 2.1 (local, 0.17.0 — was Qwen-Image-Edit
-  2511 + the Multiple-Angles LoRA, graph kept in `comfy_workflows/legacy/`) or Gemini (cloud), chained rear views, prop exclusion, wardrobe randomizer, per-shot
+  18-shot Concept plan (turnaround/framing/context), Fibo 2.0 Edit Turbo (local default since 0.22.0)
+  or Qwen-Image 2.1 (local, 0.17.0 - was Qwen-Image-Edit 2511 + the Multiple-Angles LoRA, graph kept
+  in `comfy_workflows/legacy/`) or Gemini (cloud), chained rear views, prop exclusion, wardrobe randomizer, per-shot
   outfit column, **shot style** (match the reference's medium by default, or convert the set to
   one of eight presets / your own description), final-prompt preview, save/load YAML plans,
   sharpness + exposure/contrast advisories, per-model cost estimate. Character + Concept;
@@ -1282,7 +1283,8 @@ grouped by stage. Milestone versions are noted only where they explain a design 
 - **④ Export** — flat NN.png/NN.txt + metadata.json (records dataset_type + detected caption_style)
   + metadata.jsonl (HF imagefolder) + README.txt; click-to-pick selection gate preseeded with what
   ③ captioned, with near-duplicate and caption-health advisories; optional .zip; opt-in
-  private-by-default Hugging Face publish; hold out N real photos as a likeness test.
+  private-by-default Hugging Face publish; hold out N real photos as a likeness test. Since 0.23.1
+  export and publish name any image whose EXIF carries a GPS location (`package.gps_warning`).
 - **⑤ Train config** — ai-toolkit (one-command, incl. correct SDXL knobs), kohya sd-scripts SDXL,
   musubi-tuner, Fizgig; epochs + auto repeats + multi-resolution buckets derived from the dataset
   with a live exposure line; caption/model sanity check; a validation pack (8 type-aware prompts
@@ -1414,9 +1416,9 @@ ordered by benefit-to-cost.
   Evidence for a likeness gain is anecdotal and per-model; add when an A/B shows it.
 - **Strip photo metadata before a publish (Export).** Export copies JPEG/WebP bytes verbatim, so a
   phone photo exported without Preprocess keeps its EXIF, GPS included, and an HF publish uploads it.
-  Stripping on export would re-encode (a quality cost) or need a lossless EXIF rewrite; a warning
-  in the publish step that names the files carrying GPS is the cheap half. Noted in the 0.22.1
-  audit; not built.
+  Stripping on export would re-encode (a quality cost) or need a lossless EXIF rewrite. The cheap
+  half shipped in 0.23.1: export (UI and CLI) and HF publish name the files carrying GPS before
+  anything is shared. Stripping stays open; revisit if users publish raw phone photos.
 - **More trainer targets and presets (⑤).** From the krea2-lora-pipeline work (2026-12): a
   OneTrainer target (its Krea 2 run needed `compile` off), ai-toolkit presets for MOSS-Image and
   MiniMax H3, and a MOSS-style caption suffix (a texture sentence that keeps a rendering look out
@@ -1616,7 +1618,8 @@ Style/Concept release):
 - **Dependency floors are security floors.** The setup scripts install without `-U`, so a raised
   floor in `requirements.txt` is what moves an existing install off a vulnerable version. Check
   with `pip-audit -r requirements.txt` before each release (and the floors themselves with
-  `--no-deps`). Still open in 0.22.1: Pillow 12.3's CVEs on Python 3.10 only (see above).
+  `--no-deps`). Still open (pip-audit clean otherwise as of 0.23.1): Pillow 12.3's CVEs on
+  Python 3.10 only (see above).
 - **Costs and content are the user's responsibility**, stated in-app (header banner + "Costs & your
   responsibility" accordion) and in the README. Cloud calls bill the user's own key; custom
   endpoints bill whatever provider the user points at. No charges flow through this project.
@@ -1634,7 +1637,10 @@ Style/Concept release):
   account name and folder layout). Since 0.23.0 the list lives in `package.py` and the export
   zip leaves the same files out, since a zip is made to be shared. Images, captions, `metadata.jsonl` and `README.txt` go up.
   Images exported verbatim keep their own EXIF (a JPEG straight from a phone can carry GPS); Preprocess's
-  PNGs carry only the `dd_source` chunk (source file name, size, capture time). See Future ideas.
+  PNGs carry only the `dd_source` chunk (source file name, size, capture time). Since 0.23.1 export
+  and publish name the GPS-tagged files (a warning, not a block); see Future ideas.
+  `publish_dataset`'s `[warning]` lines (GPS, an already-public repo) are kept in the UI result,
+  not only flashed on the progress bar.
 - Local model weights come from Hugging Face as safetensors; the WD/Z3D taggers download an ONNX
   model + tag CSV from a public repo (no gating). `onnxruntime` is an optional, lazy dep.
 - The ⑤ Train tab **generates and displays** config files and a run command — it never executes a
