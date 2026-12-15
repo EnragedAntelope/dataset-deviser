@@ -65,7 +65,7 @@ def test_composition_flags_bright(tmp_path: Path) -> None:
 
 
 def test_composition_flags_normal_image_is_clean(tmp_path: Path) -> None:
-    # Checkerboard: mid mean, high contrast -> nothing flagged.
+    # Yellow/navy checkerboard: mid mean, high contrast, colour -> nothing flagged.
     board = (np.indices((32, 32)).sum(axis=0) % 2 * 255).astype(np.uint8)
-    Image.fromarray(np.stack([board] * 3, axis=-1)).save(tmp_path / "n.png")
+    Image.fromarray(np.stack([board, board, (255 - board) // 4], axis=-1)).save(tmp_path / "n.png")
     assert composition_flags(tmp_path / "n.png") == []

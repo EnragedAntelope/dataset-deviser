@@ -1520,14 +1520,16 @@ def on_model_change(trainer: str, model_key: str):
     return p.resolution, p.rank, p.alpha, p.epochs, p.lr, p.batch_size
 
 
-def _repeats(trainer: str, stats, epochs, batch_size, repeats) -> int:
+def _repeats(trainer: str, stats, epochs, batch_size, repeats, model_key: str = "") -> int:
     """The typed repeats, or (0 = auto) the count that reaches the target steps."""
     if int(repeats or 0) > 0:
         return int(repeats)
-    return stats.suggested_repeats(int(epochs or 1), int(batch_size or 1), trainer=trainer)
+    return stats.suggested_repeats(int(epochs or 1), int(batch_size or 1), trainer=trainer,
+                                   target_steps=_preset(trainer, model_key).target_steps)
 
 
-def exposure_line(trainer: str, dataset_dir: str, epochs, repeats, batch_size) -> str:
+def exposure_line(trainer: str, dataset_dir: str, epochs, repeats, batch_size,
+                  model_key: str = "") -> str:
     """Live "how much training is this" line under ⑤'s epochs/repeats fields."""
     from studio.dataset_stats import inspect
     from studio.trainer_configs import exposure
@@ -1538,7 +1540,7 @@ def exposure_line(trainer: str, dataset_dir: str, epochs, repeats, batch_size) -
     stats = inspect(ds)
     if not stats.n_images:
         return ""
-    reps = _repeats(trainer, stats, epochs, batch_size, repeats)
+    reps = _repeats(trainer, stats, epochs, batch_size, repeats, model_key)
     batch, n_epochs = max(int(batch_size or 1), 1), max(int(epochs or 1), 1)
     per_epoch, total = exposure(stats.n_images, reps, batch, n_epochs)
     auto = " (auto)" if not int(repeats or 0) else ""
@@ -1645,7 +1647,7 @@ def do_generate_train_config(trainer: str, model_key: str, dataset_dir: str,
         raise gr.Error(f"No images found in {ds} — export a dataset first (④).")
     preset = _preset(trainer, model_key)
     buckets = stats.buckets_for(int(resolution)) if multi_res else []
-    num_repeats = _repeats(trainer, stats, epochs, batch_size, repeats)
+    num_repeats = _repeats(trainer, stats, epochs, batch_size, repeats, model_key)
     if optimizer not in {k for _, k in optimizer_choices(trainer)}:
         optimizer = "adamw8bit"
     cfg = TrainConfig(
@@ -2831,8 +2833,9 @@ with gr.Blocks(title="Dataset Deviser") as demo:
     tr_save_path.click(save_trainer_path, [tr_trainer, tr_path], [tr_path_note])
     btn_inspect.click(inspect_dataset, [tr_dataset, dataset_type], [tr_stats])
     # Epochs change with the trainer/model presets, so this follows them too.
-    for field in (tr_trainer, tr_dataset, tr_epochs, tr_repeats, tr_batch):
-        field.change(exposure_line, [tr_trainer, tr_dataset, tr_epochs, tr_repeats, tr_batch],
+    for field in (tr_trainer, tr_model, tr_dataset, tr_epochs, tr_repeats, tr_batch):
+        field.change(exposure_line,
+                     [tr_trainer, tr_dataset, tr_epochs, tr_repeats, tr_batch, tr_model],
                      [tr_exposure])
     tr_gen.click(do_generate_train_config,
                  [tr_trainer, tr_model, tr_dataset, tr_path, tr_name, project_trigger]

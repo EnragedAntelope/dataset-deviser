@@ -26,7 +26,8 @@ def test_zip_dataset_contains_files_under_named_folder(tmp_path: Path) -> None:
     # Entries extract into a tidy folder named after the dataset.
     assert "sy-dataset/01.png" in names
     assert "sy-dataset/01.txt" in names
-    assert "sy-dataset/metadata.json" in names
+    # metadata.json holds absolute local paths: like HF publish, the zip leaves it out.
+    assert "sy-dataset/metadata.json" not in names
 
 
 def test_zip_dataset_never_clobbers(tmp_path: Path) -> None:

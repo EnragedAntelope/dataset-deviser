@@ -13,7 +13,14 @@ import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from fnmatch import fnmatch
 from pathlib import Path
+
+# Files that stay on this machine (HF publish and the zip leave them out):
+# metadata.json and the Train configs hold absolute local paths (the user's account
+# name, folder layout); the hand-off sidecar is local state. The images, captions,
+# metadata.jsonl and README.txt are the dataset.
+LOCAL_ONLY = ["metadata.json", ".lora-studio/*", "validation/*", "*.yaml", "*.toml"]
 
 
 def slugify(name: str) -> str:
@@ -225,7 +232,8 @@ def zip_dataset(ds_dir: Path) -> Path:
     while zip_path.exists():  # never clobber an existing archive
         n += 1
         zip_path = ds_dir.parent / f"{ds_dir.name}-{n}.zip"
-    files = sorted(p for p in ds_dir.rglob("*") if p.is_file())
+    files = sorted(p for p in ds_dir.rglob("*") if p.is_file() and not any(
+        fnmatch(p.relative_to(ds_dir).as_posix(), pat) for pat in LOCAL_ONLY))
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in files:
             zf.write(f, arcname=f"{ds_dir.name}/{f.relative_to(ds_dir).as_posix()}")

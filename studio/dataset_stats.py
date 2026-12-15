@@ -22,8 +22,8 @@ from studio.config import list_images
 STEPS_PER_IMAGE = 75
 MIN_STEPS = 1000
 MAX_STEPS = 4000
-# Fizgig's adaptive LR learns a character in far fewer steps: 560-890 trained a long
-# run of Krea 2 LoRAs well (9 images: 14 epochs x 6 repeats; 75 images: 11 x 1).
+# Fizgig's adaptive LR needs fewer steps than the rule above on the presets that
+# have no measured target of their own (a preset's target_steps overrides this).
 FIZGIG_TARGET_STEPS = 800
 
 # PNG text chunk ① writes into every prepped image: the source photo's name,
@@ -68,16 +68,19 @@ class DatasetStats:
             return MIN_STEPS
         return max(MIN_STEPS, min(MAX_STEPS, self.n_images * STEPS_PER_IMAGE))
 
-    def suggested_repeats(self, epochs: int, batch_size: int = 1, trainer: str = "") -> int:
-        """Repeats that bring `epochs` passes near `target_steps` (Fizgig: its own).
+    def suggested_repeats(self, epochs: int, batch_size: int = 1, trainer: str = "",
+                          target_steps: int = 0) -> int:
+        """Repeats that bring `epochs` passes near the step target.
 
-        Epochs set how many checkpoints there are to compare; repeats set how
-        long each one trains. 16 epochs of a 24-image set at repeats 1 is only
-        384 steps — too few to learn a face.
+        The target is the preset's `target_steps` when it has one, else Fizgig's
+        own, else the dataset rule. Epochs set how many checkpoints there are to
+        compare; repeats set how long each one trains. 16 epochs of a 24-image
+        set at repeats 1 is only 384 steps, too few to learn a face.
         """
         if not self.n_images:
             return 1
-        target = FIZGIG_TARGET_STEPS if trainer == "fizgig" else self.target_steps
+        target = target_steps or (FIZGIG_TARGET_STEPS if trainer == "fizgig"
+                                  else self.target_steps)
         per_repeat = self.n_images * max(epochs, 1) / max(batch_size, 1)
         return max(1, round(target / per_repeat))
 
@@ -141,7 +144,8 @@ class DatasetStats:
             f"Aspect ratios: {shapes}",
             f"Target: **~{self.target_steps} steps** "
             f"({self.n_images} images × {STEPS_PER_IMAGE}, clamped to "
-            f"{MIN_STEPS}–{MAX_STEPS}); Repeats = 0 sizes each epoch to reach it",
+            f"{MIN_STEPS}-{MAX_STEPS}); Repeats = 0 sizes each epoch to reach it, or "
+            f"the model preset's own target where it has one (Krea 2: 2000)",
         ]
         if self.n_captioned < self.n_images:
             lines.append(f"⚠️ {self.n_images - self.n_captioned} image(s) have no "

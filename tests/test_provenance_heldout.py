@@ -156,8 +156,11 @@ def test_exposure_line_auto_repeats(tmp_path: Path) -> None:
     line = A.exposure_line("ai-toolkit", str(folder), 16, 0, 1)
     assert "20 images × 5 repeats (auto)" in line and "**1600 steps**" in line
     assert "⚠️" not in line
-    # Fizgig's guidance is repeats 1; a typed value always wins.
-    assert "× 1 repeats (auto)" in A.exposure_line("fizgig", str(folder), 30, 0, 1)
+    # Fizgig's own ~800-step target leaves a preset without one at repeats 1; the
+    # Krea 2 preset aims at ~2000. A typed value always wins.
+    assert "× 1 repeats (auto)" in A.exposure_line("fizgig", str(folder), 30, 0, 1,
+                                                    "qwen_image21")
+    assert "**1800 steps**" in A.exposure_line("fizgig", str(folder), 30, 0, 1, "krea2")
     assert "× 2 repeats ÷" in A.exposure_line("fizgig", str(folder), 30, 2, 1)
     assert "Few steps" in A.exposure_line("ai-toolkit", str(folder), 4, 1, 4)
     assert "Few steps" not in A.exposure_line("fizgig", str(folder), 4, 1, 4)
