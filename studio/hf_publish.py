@@ -17,8 +17,8 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from studio.config import settings
-from studio.package import LOCAL_ONLY  # shared with the export zip
+from studio.config import list_images, settings
+from studio.package import LOCAL_ONLY, gps_warning  # shared with the export zip
 
 
 class HFPublishError(Exception):
@@ -101,6 +101,8 @@ def publish_dataset(
         progress(f"[warning] {repo_id} already exists and is PUBLIC. Uploading to it "
                  "does not make it private — change its visibility in the repo's "
                  "settings on huggingface.co, or publish under a different name.")
+    if gps := gps_warning(list_images(ds_dir)):
+        progress(f"[warning] {gps}")
     api.create_repo(repo_id, repo_type="dataset", private=private, exist_ok=True)
     progress(f"Uploading {ds_dir.name} to {repo_id}...")
     api.upload_folder(folder_path=str(ds_dir), repo_id=repo_id, repo_type="dataset",

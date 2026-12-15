@@ -1392,9 +1392,14 @@ def do_export(selected: list[str], name: str, trigger: str, output_root: str,
     if int(holdout or 0) and not held:
         held_note = ("\n⚠️ Nothing held out — only ①'s photos qualify, and none of the "
                      "checked images came from ①.")
+    from studio.package import gps_warning
+
+    gps = gps_warning(img for img, _ in res.items)  # source names: the files to fix
+    gps_note = f"\nWarning: {gps}" if gps else ""
     result = (f"✅ Dataset ready: {ds}  ({len(res.items) - len(held)} image/caption pairs "
               f"from the {checked} image(s) you checked)"
-              f"{identity}{held_note}{skipped}{empty_note}{zip_note}{ilb_note}{sample_block}")
+              f"{identity}{held_note}{skipped}{empty_note}{gps_note}{zip_note}{ilb_note}"
+              f"{sample_block}")
     # ds path auto-fills the ⑤ Train tab AND the HF-publish box below.
     return result, str(ds), str(ds)
 
@@ -1426,7 +1431,10 @@ def do_publish_hf(ds_dir: str, repo_id: str, private: bool, progress=gr.Progress
     except Exception as e:  # network/auth/etc. — surface, never crash the UI
         raise gr.Error(f"Publishing failed: {e}") from e
     vis = "private" if private else "PUBLIC"
-    return f"✅ Published ({vis}): [{url}]({url})"
+    # The progress bar only flashes each line; keep the warnings (already-public repo, GPS).
+    warnings = "".join(f"\n\nWarning: {m.removeprefix('[warning] ')}" for m in log
+                       if m.startswith("[warning]"))
+    return f"✅ Published ({vis}): [{url}]({url}){warnings}"
 
 
 # ---------- misc ----------

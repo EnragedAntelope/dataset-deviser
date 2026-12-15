@@ -427,6 +427,10 @@ def export(
                 "skipped_uncaptioned": res.missing, "skipped_empty_caption": res.empties}
     ds = package_dataset(res.items, output_root, name, trigger, metadata, holdout=holdout)
     typer.echo(f"Dataset written to {ds}")
+    from studio.package import gps_warning
+
+    if gps := gps_warning(img for img, _ in res.items):  # source names: the files to fix
+        typer.echo(f"WARNING: {gps}")
     if zip_:
         from studio.package import zip_dataset
 
