@@ -81,11 +81,18 @@ studio/
                         near-duplicates"; the Hamming distance (default 5) is a ④
                         slider. find_bursts() groups photos taken seconds apart
   quality.py            Advisory sharpness (blur) + exposure/contrast flags
-                        (dark/bright/low-contrast) for the curate/export views
+                        (dark/bright/low-contrast) for the curate/export views,
+                        plus sparkle() for Gemini's corner watermark (cv2, lazy)
+  faces.py              Face likeness to the references (YuNet + SFace via cv2,
+                        lazy; check_shots never raises) and face close-up crops
+                        (write_face_crops: variety slots, dedupe, face-*.png)
+  caption_replace.py    Folder-wide caption find & replace: plan / apply (backup
+                        in .caption-backup first) / undo_last
   caption_lint.py       Advisory caption analysis (pure string logic): health lint
                         (empty/short/trigger-missing/identical/over-CLIP-77-tokens) +
                         tag-frequency / near-ubiquitous-tag report for tag datasets.
-                        estimate_clip_tokens() is a tokenizer-free best estimate;
+                        clip_tokens() is exact via the CLIP tokenizer, else the
+                        tokenizer-free estimate_clip_tokens();
                         folder_caption_kind() (tags|prose) drives the ④→⑤ sanity
                         check. Surfaced after ③ and in the ④ preview; CLI `lint`
   hf_publish.py         Optional, opt-in publish of a dataset folder to the HF Hub
@@ -686,6 +693,11 @@ quietly gets someone else's value.
   | MiniMax H3-Image | 0.57-0.63 | Strong | Filmic, identity drifts |
   | SenseNova U1.6 | 0.40 / 0.22 | Strong | Cartoonish: rejected |
 
+  A later check (2026-12-15, SFace cosine, one subject, six shots) tried H3 for the scene with
+  a Fibo 2.0 FaceDetailer identity pass on top (a user workflow that needs Impact Pack and
+  Ultralytics). It scored 0.44-0.64 against Fibo alone's 0.62-0.92 on every shot, copied the
+  reference outfit and missed the low angle, at about 53 s a shot. Fibo alone stays.
+
   Samplers (euler 6/8, euler_ancestral, er_sde, res_2s, beta, bong_tangent) all scored
   0.77-0.80; euler/simple 8 stays because it is core. Citation tokens (`<image_1>`) changed
   nothing, so the shared plain-English prompts work as they are. `fibo2_edit.json` sizes the
@@ -693,8 +705,10 @@ quietly gets someone else's value.
   ComfyMathExpression nodes, multiples of 16) and feeds `ScaleROPE` sqrt(1 / MP): without it
   Fibo repeats people above ~1 MP. The engine caps megapixels at 4 (higher untested) and picks
   INT8 "comfy kitchen attention" when ComfyUI's `/system_stats` reports a CUDA device (it is
-  Nvidia/AMD only), else "pytorch attention". The A/B covered photographic subjects only:
-  other mediums and the `match` style on Fibo are untested. **License: CC BY-NC 4.0 (BRIA
+  Nvidia/AMD only), else "pytorch attention". The A/B covered photographic subjects only. A
+  later ten-shot run (2026-12-15) on an anime cel-shaded character with the default `match`
+  style kept the medium, the identity and the outfit variety; one seated shot drew a stray shoe
+  and the back view looked over the shoulder. Painted and 3D mediums are still untested. **License: CC BY-NC 4.0 (BRIA
   AI)**, the same non-commercial footing as Qwen's. Qwen-Image 2.1 stays as engine
   `comfyui-qwen21`. Open items from the A/B:
   - *Face close-up as a second reference*: a square head crop (about 5x the eye distance)
@@ -914,13 +928,32 @@ quietly gets someone else's value.
   `looks_like_tags()` (avg ≤3 words/segment) so prose never produces a meaningless frequency list.
   Note a dHash quirk: flat/solid images all hash alike, so near-blank frames may group — acceptable
   for an advisory.
-- **The CLIP 77-token warning is a tokenizer-free estimate, tag-datasets only.**
-  `estimate_clip_tokens` approximates CLIP BPE as ~1.3 tokens/word + one per comma + 2 for
+- **The CLIP 77-token warning is exact when it can be, tag-datasets only.** Since 0.24.0
+  `clip_tokens` loads `openai/clip-vit-large-patch14`'s tokenizer (the `tokenizers` package,
+  one small download, tried once per process) and counts exactly, BOS/EOS included; offline it
+  falls back to the estimate and the report says which. `tests/conftest.py` pins the fallback
+  so the suite never touches the network. `estimate_clip_tokens` approximates CLIP BPE as ~1.3 tokens/word + one per comma + 2 for
   BOS/EOS and rounds up, erring high so it fires a little early rather than missing a truncation.
   `analyze_pairs` only applies it (limit 77) when the captions look like tags — SDXL/Illustrious/
   Pony are the CLIP encoders that truncate; prose targets T5/Flux (512 tokens) and is never
-  nagged. Exactness would need the real CLIP tokenizer (a possible future dependency, not worth
-  it for an advisory).
+  nagged.
+- **Face checks are advisory and characters-only.** `faces.check_shots` returns `{}` on any
+  failure (no cv2, offline, no face in the references), so a generation never fails on it, and
+  the UI gate reads the header's saved dataset type. SFace's 0.363 cosine was confirmed on a
+  local Fibo set: the same identity scored 0.62 to 0.92 (profiles included), a different face
+  0.25. A face-crop square is 1.9x the face height, so only close-ups and high-resolution photos
+  yield one at 512 px or more; full-body 4 MP shots don't. `faces.detect` drops faces under
+  `MIN_FACE_HEIGHT` (4% of the image height): background faces (a framed portrait, a passer-by)
+  measured 1.6-2.0%, the smallest subject face in a full-body shot 6.9%. Without it, a shot
+  whose own face went undetected was scored on a 40 px wall portrait and flagged. The models download from
+  `opencv/face_detection_yunet` and `opencv/face_recognition_sface` on first use.
+- **The sparkle check is a port, not a re-derivation.** `quality.sparkle` is the krea2 pipeline's
+  matcher (a soft four-point star template in the bottom-right 15%, scored 0.83 to 0.90 on real
+  marks), threshold 0.81. A hard-edged synthetic star scores lower (0.77), so the test draws a
+  blurred one.
+- **Find & replace backs up before it writes.** `caption_replace.apply` copies every changed
+  sidecar into `<folder>/.caption-backup/<timestamp>/` first; a dot folder is never listed as
+  images or exported. Undo restores the newest backup and deletes it.
 - **The ④→⑤ caption/model sanity check is advisory, driven by `ModelPreset.expects_tags`.**
   SDXL-family presets (SDXL base + the Pony/Illustrious/NoobAI `<<FILL>>`, ai-toolkit and kohya)
   set `expects_tags=True`; the flow-matching prose presets leave it False.
@@ -1273,13 +1306,18 @@ grouped by stage. Milestone versions are noted only where they explain a design 
   outfit column, **shot style** (match the reference's medium by default, or convert the set to
   one of eight presets / your own description), final-prompt preview, save/load YAML plans,
   sharpness + exposure/contrast advisories, per-model cost estimate. Character + Concept;
-  Style never generates (buttons disabled, with guidance).
+  Style never generates (buttons disabled, with guidance). Since 0.24.0: a face-likeness check
+  for characters (`studio/faces.py`: OpenCV YuNet + SFace, a "face may differ" flag below cosine
+  0.363, turned heads never flagged; Quick build and `cli build` leave flagged shots out), a
+  Gemini sparkle-watermark flag (`quality.sparkle`), and named footwear in every random outfit.
 - **③ Caption** — prose / Danbooru-tag / e621-tag styles per call; local VLMs (Qwen3-VL, JoyCaption,
   NSFW), dedicated WD + Z3D ONNX taggers, Gemini/Groq/any-OpenAI-endpoint; dataset-type framing
   (character/style/concept + Style sparse mode); tagger thresholds, rating tag, keep-underscores;
   fixed prefix/suffix, tag drop-list, skip-already-captioned; inline caption editor with
   prev/next, save-and-next, the image on screen and a done marker; caption-health
-  + tag-frequency + CLIP-77-token advisories.
+  + tag-frequency + CLIP-77-token advisories. Since 0.24.0: folder-wide find & replace with a
+  preview and undo (`studio/caption_replace.py`), the exact CLIP token count when the tokenizer
+  loads, and face close-up crops (`faces.write_face_crops`) added to the selection.
 - **④ Export** — flat NN.png/NN.txt + metadata.json (records dataset_type + detected caption_style)
   + metadata.jsonl (HF imagefolder) + README.txt; click-to-pick selection gate preseeded with what
   ③ captioned, with near-duplicate and caption-health advisories; optional .zip; opt-in
@@ -1293,6 +1331,12 @@ grouped by stage. Milestone versions are noted only where they explain a design 
   from the krea2 runs (rank 32, lr 2e-4, EMA 0.99, cached text embeddings, a 2000-step target,
   `trigger_word` set from the header), each verified by loading the YAML through ai-toolkit's
   own config classes; the Fizgig Krea 2 preset adds `--log_per_image_loss --per_image_lr`.
+  Since 0.24.0: a OneTrainer target (Krea 2, one `onetrainer.json` at config version 14, loaded
+  through OneTrainer's own `TrainConfig` with `migrate=True` to verify), ai-toolkit presets for
+  MOSS-Image and MiniMax H3 (`ModelPreset.note` carries what the YAML can't say), and an opt-in
+  **Attention layers only** toggle where the trainer can express it (ai-toolkit
+  `network_kwargs.only_if_contains`, musubi `--network_args` include/exclude patterns, OneTrainer
+  `layer_filter`); presets without a known attention filter hide it.
 
 The **CLI** mirrors every stage (`preprocess`/`generate`/`caption`/`lint`/`export`/`build`) with
 the same options and the same shared seams (`resolve_captioner_config`, `merge_tagger_overrides`,
@@ -1397,43 +1441,38 @@ Candidate to-dos that fit the project shape (standalone stages, per-stage local/
 heavy imports, honest output). Recorded when noticed; **not** built without a green light. Roughly
 ordered by benefit-to-cost.
 
-- **Concept plan tuning from real runs (②).** The 18-shot concept plan is verified by unit tests on
-  the rendered prompts, not by a generation run — the shot mix (10 angles / 4 framing / 4 context)
-  and the `front view high-angle` addition are reasoned, not measured. If object turnarounds come
-  back weak, retune the mix or drop the shots the LoRA can't do, and record the finding here.
-- **Face-similarity identity guard (② curate).** Flag generated shots that drift from the
-  reference's identity. Genuinely useful for character LoRAs but needs a face-recognition
-  dependency (InsightFace + onnxruntime); could be an optional extra like the gated SAM3 download.
-  Revisit if identity drift bites users.
+- **Concept plan tuning from real runs (②).** One local run (Fibo 2.0, a brass pocket watch,
+  2026-12) fixed what failed outright: the three back views showed the front until they said the
+  object is "turned around so that its back faces the camera", the wide shot needed "taking up
+  only a tiny part of the image", and in-use needed "one person's hand" (no person: it just lay
+  there; "a person's hands": two watches). A second subject (a rangefinder camera, 2026-12-15)
+  showed about eight front views in 18 shots. Its sides came back as front three-quarters, so
+  the back views chained off them showed the lens too. Rewording the sides as the object
+  "turned 90 degrees so that its front points toward the left/right edge of the image" and high
+  as "from directly above, looking straight down onto its top" fixed the sides, high and the
+  full back view on both subjects. Low now says "from ground level ... the horizon low in the
+  image" (a modest gain). Fibo will not crop tight: detail and close came back
+  as the whole object front-on after two rewordings ("a macro photograph so magnified that only
+  one small area ... fills the whole image", "so near that its ends are cut off"). They differ
+  from front and full only in setting and light, so on engine `comfyui` (Fibo) the pipeline
+  now cuts them from the centre of what it draws (`pipeline.LOCAL_CROPS`: detail keeps 45% of
+  each side, close 65%; about 920 and 1330 px at 4 MP). Keyed by shot id, not a plan column,
+  so the stage 2 plan table needs no new field; a renamed row is not cropped. A centre crop assumes the
+  object is centred, which held on both subjects. Qwen-Image 2.1 and Gemini are not cropped
+  (untested). The camera's back-left still showed the lens once, and the cloud wording is untested.
 - **Resolution normalization at export (④).** *Partly answered in 0.16.0.* The measuring half —
   "would the trainer have to upscale these?" — now ships as `DatasetStats.upscale_note()`, shown in
   ⑤'s bucket line (idea borrowed from Idiot LoRa Builder's crop tool, which shows the same verdict
   per crop). The *transforming* half (pad-to-square / center-crop) is still open and still wants its
   own design pass: it mutates pixels, and the advisory covers the case where knowing is enough.
-- **Attention-only training (⑤, planned for 0.18.0, deferred).** A musubi/Fizgig toggle that
-  puts the LoRA on the attention projections only (via `--network_args "exclude_patterns=[…]"`),
-  leaving the feed-forward layers, which hold more of the textures, clothes and backgrounds, alone.
-  Evidence for a likeness gain is anecdotal and per-model; add when an A/B shows it.
 - **Strip photo metadata before a publish (Export).** Export copies JPEG/WebP bytes verbatim, so a
   phone photo exported without Preprocess keeps its EXIF, GPS included, and an HF publish uploads it.
   Stripping on export would re-encode (a quality cost) or need a lossless EXIF rewrite. The cheap
   half shipped in 0.23.1: export (UI and CLI) and HF publish name the files carrying GPS before
   anything is shared. Stripping stays open; revisit if users publish raw phone photos.
-- **More trainer targets and presets (⑤).** From the krea2-lora-pipeline work (2026-12): a
-  OneTrainer target (its Krea 2 run needed `compile` off), ai-toolkit presets for MOSS-Image and
-  MiniMax H3, and a MOSS-style caption suffix (a texture sentence that keeps a rendering look out
-  of the trigger; ③'s caption suffix already covers it by hand). Port when a user trains those.
-- **Face-subset export (④).** A face-heavy subset with several unsmiling, neutral-expression
-  slots beat the same set without them in the krea2 A/B (0.692 vs 0.648). 0.23.0 swapped the
-  "surprised" close-up for a calm neutral one; a dedicated face-subset export is the bigger half.
-- **Gemini sparkle check (② curate).** Gemini sometimes adds a sparkle/star artifact in a corner.
-  The krea2 detector needs OpenCV, which this repo does not depend on; a numpy-only version or
-  an optional extra would be needed.
-- **Fizgig look-score report (⑤).** Fizgig writes `fizgig_look_scores.json` per run; reading it
-  back into a per-epoch report beside `validation_scores.csv` would close the pick-the-epoch loop.
-- **Exact CLIP token count (③/④).** The 77-token warning is a tokenizer-free estimate; loading the
-  real CLIP tokenizer would make it exact. Only worth it if a user needs high accuracy — the
-  estimate errs safe and is fine for an advisory.
+- **Attention-only defaults from an A/B (⑤).** 0.24.0 ships the toggle off everywhere; the
+  likeness evidence for it is anecdotal and per-model. Turn it on for a preset only when an A/B
+  on that model shows a gain.
 - **ComfyUI-backend alpha cutout.** The `alpha_cutout` toggle at ① (0.13.0) is builtin-SAM3-only —
   the bundled ComfyUI isolation workflows would need a graph change (a core alpha-join node) to
   support it. Revisit if a ComfyUI-only user asks for it.
@@ -1500,6 +1539,11 @@ mattered for the first rename still apply:
 ## Deferred (with rationale)
 
 Considered and deliberately **not** pursued, with the reason each stays out.
+
+- **A Fizgig per-epoch look-score report (0.24.0).** Listed as a Future idea on the belief that
+  Fizgig writes `fizgig_look_scores.json` per training run. It doesn't: that file is the Look
+  Filter of Fizgig's dataset-prep step, scored once per image before training, so there is no
+  per-epoch signal to read. The validation pack's score sheet stays the way to pick an epoch.
 
 - **A type checker (mypy / pyright) in CI (0.16.0).** Raised as a gap — CI runs `ruff` only,
   while the codebase is annotated throughout. Measured before deciding:
@@ -1573,16 +1617,15 @@ Considered and deliberately **not** pursued, with the reason each stays out.
 
 ## GitHub About / topics
 
-Kept in sync with the code so the repo blurb is accurate. Current copy (refreshed for the
-Style/Concept release):
+Kept in sync with the code so the repo blurb is accurate. Current copy (refreshed for 0.24.0):
 
-- *Description:* "Turn a character, style, or concept into a ready-to-train LoRA dataset —
-  consistent multi-angle shots, smart captions (prose / Danbooru / e621 / dedicated taggers), and
-  trainer-ready configs for Flux, SDXL, Krea, Pony & more. Local or cloud, per stage. No training
-  launched, no telemetry."
+- *Description:* "Turn a character, style, or concept into a ready-to-train LoRA dataset -
+  consistent multi-angle shots with a face-likeness check, smart captions (prose / Danbooru /
+  e621 / taggers), and configs for ai-toolkit, kohya, musubi, OneTrainer and Fizgig. Local or
+  cloud, per stage. No training launched, no telemetry."
 - *Topics:* lora, lora-training, dataset-generation, stable-diffusion, flux, sdxl, pony-diffusion,
   image-captioning, wd-tagger, sam3, comfyui, qwen-image, ai-toolkit, kohya, gradio, huggingface,
-  generative-ai.
+  generative-ai, onetrainer, musubi-tuner, krea (GitHub's limit is 20).
 
 ## Security posture
 

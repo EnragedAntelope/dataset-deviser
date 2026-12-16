@@ -25,6 +25,10 @@ def _isolate_run_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # UI handlers persist choices (dataset type, ⑤ settings); without this the suite
     # overwrote the developer's own .cache/user_settings.json.
     monkeypatch.setattr(user_config, "USER_SETTINGS_FILE", tmp_path / "user_settings.json")
+    # No network in the suite: the CLIP tokenizer counts as "offline" (estimate).
+    from studio import caption_lint
+
+    monkeypatch.setattr(caption_lint, "_CLIP_TOKENIZER", [None])
 
 
 @pytest.fixture

@@ -42,6 +42,7 @@ REQUIRED_IMPORTS: tuple[str, ...] = (
     "dotenv",
     "yaml",
     "huggingface_hub",
+    "cv2",  # lazy, but without it ②'s face check and ③'s face crops silently do nothing
 )
 
 Importer = Callable[[str], bool]

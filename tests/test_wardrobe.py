@@ -30,6 +30,8 @@ def test_outfit_reads_as_a_phrase() -> None:
     outfit = wardrobe.random_outfits(1, seed=3)[0]
     assert outfit.startswith(("a ", "an "))
     assert " and " in outfit
+    # Shoes are named, or the model copies the reference's pair into every shot.
+    assert any(outfit.endswith(f" with {shoe}") for shoe in wardrobe.FOOTWEAR)
 
 
 def test_article_agrees_with_the_colour() -> None:
@@ -60,7 +62,7 @@ def test_vocabulary_is_gender_neutral() -> None:
     """One pool serves any character, so the UI needs no masc/femme picker."""
     gendered = {"dress", "skirt", "blouse", "gown", "heels", "suit and tie",
                 "bra", "lingerie", "tuxedo", "menswear", "womenswear"}
-    vocab = " ".join(wardrobe.TOPS + wardrobe.BOTTOMS).lower()
+    vocab = " ".join(wardrobe.TOPS + wardrobe.BOTTOMS + wardrobe.FOOTWEAR).lower()
     assert not [g for g in gendered if g in vocab]
 
 

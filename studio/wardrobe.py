@@ -38,9 +38,19 @@ BOTTOMS = [
     "denim shorts", "utility pants",
 ]
 
+# Named shoes, because an outfit without them lets the model copy the
+# reference's pair into every full-body shot (a local run put the same white
+# sneakers on 15 of 16), and the LoRA then learns them as part of the identity.
+FOOTWEAR = [
+    "brown leather boots", "black canvas sneakers", "tan suede loafers",
+    "grey running shoes", "hiking boots", "black leather boots",
+    "navy canvas sneakers", "brown work boots", "dark leather shoes",
+    "olive trail shoes",
+]
+
 
 def _combos() -> int:
-    return len(COLORS) * len(TOPS) * len(COLORS) * len(BOTTOMS)
+    return len(COLORS) * len(TOPS) * len(COLORS) * len(BOTTOMS) * len(FOOTWEAR)
 
 
 def _article(word: str) -> str:
@@ -50,10 +60,11 @@ def _article(word: str) -> str:
 
 
 def random_outfit(rng: random.Random) -> str:
-    """One outfit phrase, e.g. 'a charcoal crew-neck sweater and navy jeans'."""
+    """One outfit phrase, e.g. 'a charcoal crew-neck sweater and navy jeans
+    with brown leather boots'."""
     top_color, bottom_color = rng.sample(COLORS, 2)  # never head-to-toe one colour
     return (f"{_article(top_color)} {top_color} {rng.choice(TOPS)} and "
-            f"{bottom_color} {rng.choice(BOTTOMS)}")
+            f"{bottom_color} {rng.choice(BOTTOMS)} with {rng.choice(FOOTWEAR)}")
 
 
 def random_outfits(n: int, seed: int | None = None) -> list[str]:

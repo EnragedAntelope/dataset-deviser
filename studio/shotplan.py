@@ -21,6 +21,8 @@ The roadmap (done + deferred items) lives in `docs/ARCHITECTURE.md` under
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel
 
 from studio import shot_style
@@ -307,7 +309,10 @@ _SHOTS = [
 # Design goals (mirroring the character plan's, minus identity):
 # - 10 angles: the turnaround. Three-quarter fronts use camera-orbit wording
 #   ("moved 45 degrees around it") because "front-right quarter view" came back
-#   as a plain front view on Qwen-Image 2.1; side/back/low/high plain views work.
+#   as a plain front view on Qwen-Image 2.1. Back views say the object is
+#   "turned around so that its back faces the camera": on Fibo 2.0 (2026-12, a
+#   pocket watch) "seen directly from behind" and the back three-quarters all
+#   came back showing the front. Local wording only; the cloud text is untested.
 # - 4 framing shots: scale variation (extreme detail -> tiny in a wide shot) so
 #   the LoRA isn't locked to one distance.
 # - 4 context shots: where the thing sits and how it is used, including a hand
@@ -337,7 +342,10 @@ _CONCEPT_SHOTS = [
     (
         "right",
         "angle",
-        "seen directly from the right side in full profile",
+        # "seen from the right side in full profile" gave a front three-quarter view of a
+        # camera on Fibo, and the back views chained from it showed the front too.
+        "turned 90 degrees so that its front points toward the left edge of the image, "
+        "seen exactly side-on",
         "seen directly from the right side in full profile",
         "",
         "outdoors in daylight on flat open ground",
@@ -345,7 +353,8 @@ _CONCEPT_SHOTS = [
     (
         "back-right",
         "angle",
-        "seen from a back-right three-quarter angle",
+        "turned around so that its back faces the camera, seen from a back-right "
+        "three-quarter angle",
         "seen from a back-right three-quarter angle",
         "angle-right",
         "on a concrete surface under overcast daylight",
@@ -353,7 +362,7 @@ _CONCEPT_SHOTS = [
     (
         "back",
         "angle",
-        "seen directly from behind",
+        "turned around 180 degrees so that its back faces the camera",
         "seen directly from behind",
         "angle-right",
         "on a plain neutral gray studio backdrop with soft even lighting",
@@ -361,7 +370,8 @@ _CONCEPT_SHOTS = [
     (
         "back-left",
         "angle",
-        "seen from a back-left three-quarter angle",
+        "turned around so that its back faces the camera, seen from a back-left "
+        "three-quarter angle",
         "seen from a back-left three-quarter angle",
         "angle-left",
         "against a dark background with dramatic hard side lighting",
@@ -369,7 +379,8 @@ _CONCEPT_SHOTS = [
     (
         "left",
         "angle",
-        "seen directly from the left side in full profile",
+        "turned 90 degrees so that its front points toward the right edge of the image, "
+        "seen exactly side-on",
         "seen directly from the left side in full profile",
         "",
         "outdoors at golden hour with warm backlighting",
@@ -380,12 +391,14 @@ _CONCEPT_SHOTS = [
         "in a three-quarter view, with it turned toward the left edge of the image, showing its front and one side",
         "seen from a front-left three-quarter angle at eye level",
         "",
-        "on a wooden tabletop in a warmly lit room",
+        # Not the wooden tabletop again: front-right and close already use it.
+        "on a pale stone ledge outdoors in soft morning light",
     ),
     (
         "low",
         "angle",
-        "seen from a low camera angle looking up at it",
+        "seen from ground level, with the camera lying on the ground in front of it and "
+        "looking up at it, the horizon low in the image",
         "seen from a low camera angle looking up at it",
         "",
         "outdoors in daylight on flat open ground",
@@ -393,7 +406,8 @@ _CONCEPT_SHOTS = [
     (
         "high",
         "angle",
-        "seen from a high camera angle looking down on it",
+        # "a high camera angle" came back as one more eye-level front view.
+        "seen from directly above, looking straight down onto its top",
         "seen from a high camera angle looking down on it",
         "",
         "on a concrete surface under overcast daylight",
@@ -426,7 +440,9 @@ _CONCEPT_SHOTS = [
     (
         "wide",
         "framing",
-        "small in the distance in a wide establishing shot",
+        # "small in the distance" alone still filled the frame on Fibo 2.0.
+        "very small, taking up only a tiny part of the image, in a wide establishing "
+        "shot where the surroundings fill most of the frame",
         "small in the distance in a wide establishing shot",
         "",
         "outdoors in daylight in an open landscape",
@@ -459,7 +475,10 @@ _CONCEPT_SHOTS = [
     (
         "in-use",
         "context",
-        "being used for its normal purpose in its natural surroundings",
+        # Without a person Fibo just showed it lying there; "a person's hands"
+        # drew two of it, "one person's hand" one.
+        "in one person's hand as they use it for its normal purpose, in its natural "
+        "surroundings",
         "being used for its normal purpose in its natural surroundings",
         "",
         "outdoors in daylight",
@@ -548,13 +567,13 @@ def _build_cloud_prompt(
 def _insert_outfit(prompt: str, phrase: str) -> str:
     """Put ", wearing …" at the end of the instruction clause, before the style
     sentence. Appends instead when the prompt has no sentence break (a cell the
-    user rewrote by hand).
-
-    ponytail: splits at the first ". " — a subject name containing one ("Dr. X")
-    would take the outfit early; rename the subject or edit the prompt cell.
+    user rewrote by hand). A title or initial in the subject's name ("Dr. Mara
+    Quill", "J. R. Moss") is not a sentence break.
     """
-    head, sep, tail = prompt.partition(". ")
-    return f"{head}, {phrase}{sep}{tail}"
+    for m in re.finditer(r"(\S+)\. ", prompt):
+        if not re.fullmatch(r"[A-Z][a-z]{0,2}", m.group(1)):
+            return f"{prompt[:m.start() + len(m.group(1))]}, {phrase}{prompt[m.end() - 2:]}"
+    return f"{prompt}, {phrase}"
 
 
 def apply_wardrobe(shot: Shot) -> Shot:

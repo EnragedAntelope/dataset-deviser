@@ -530,6 +530,14 @@ def _pick_captioned(rows: list[tuple[str, str, str]]):
         value=[value for path, value, _ in rows if read_caption(Path(path))])
 
 
+def _pick_face_crops(rows: list[tuple[str, str, str]]):
+    """Keep only the face crops ③ made (face-*.png)."""
+    from studio.faces import CROP_PREFIX
+
+    return gr.CheckboxGroup(
+        value=[value for path, value, _ in rows if Path(path).name.startswith(CROP_PREFIX)])
+
+
 def _df_to_shots(df: pd.DataFrame) -> list[Shot]:
     def val(row, k):
         v = row[k] if k in row else ""
@@ -542,12 +550,41 @@ def _df_to_shots(df: pd.DataFrame) -> list[Shot]:
     return [Shot(**{k: val(row, k) for k in cols})
             for _, row in df.iterrows() if val(row, "id").strip()]
 
+# Face likeness per generated shot, keyed by (path, mtime) so a regenerated
+# shot is checked afresh. Filled after ② and Quick build generate; read by _flagged.
+_LIKENESS: dict = {}
+
+
+def _check_likeness(refs: list[Path], shots: list) -> list[Path]:
+    """Score `shots` against the references; returns the flagged ones.
+    Characters only: a concept or style set has no identity to drift from."""
+    from studio import user_config
+    from studio.faces import check_shots
+
+    flagged = []
+    if user_config.get_dataset_type() != "character":  # the header's saved choice
+        return flagged
+    for path, lk in check_shots(refs, [s for s in shots if s and s.exists()]).items():
+        _LIKENESS[(str(path), path.stat().st_mtime)] = lk
+        if lk.flagged:
+            flagged.append(path)
+    return flagged
+
+
+def _face_flag(path: Path) -> list[str]:
+    try:
+        lk = _LIKENESS.get((str(path), path.stat().st_mtime))
+    except OSError:
+        return []
+    return [f"face may differ ({lk.score:.2f})"] if lk is not None and lk.flagged else []
+
+
 def _flagged(path: Path, label: str) -> str:
     """`label` plus this image's advisory quality flags (blurry, dark, …)."""
     try:
         from studio.quality import composition_flags, is_blurry
 
-        flags: list[str] = []
+        flags: list[str] = _face_flag(path)
         blurry, score = is_blurry(path)
         if blurry:
             flags.append(f"blurry ({score:.0f})")
@@ -733,6 +770,10 @@ def do_generate(files: list[str], folder: str, plan_df: pd.DataFrame, engine: st
                        f"path (valid drive, no forbidden characters, writable).") from e
     except Exception as e:
         raise gr.Error(f"Generation failed: {e}") from e
+    progress(1.0, desc="Checking faces against the reference...")
+    if drift := _check_likeness(sources, [r.path for r in results]):
+        log.append(f"Face may differ from the reference in {len(drift)} shot(s): "
+                   f"{', '.join(p.name for p in drift)}. Look at them before keeping them.")
     rows, gallery, keep = _gen_gallery(results)
     if JOB.stopped:
         gr.Warning(f"Stopped after {len(results)} of {len(shots)} shot(s) — click "
@@ -770,6 +811,7 @@ def do_regenerate(files: list[str], folder: str, plan_df: pd.DataFrame, engine: 
                        f"path (valid drive, no forbidden characters, writable).") from e
     except Exception as e:
         raise gr.Error(f"Regeneration failed: {e}") from e
+    _check_likeness(sources, [r.path for r in results if r.shot.id in redo])
     # Regenerated shots are brand new, so a fresh full keep is the honest default.
     rows, gallery, keep = _gen_gallery(results)
     return results, rows, gallery, keep, "\n".join(log)
@@ -887,6 +929,35 @@ def load_caption_folder(folder: str, selected=None):
             gr.CheckboxGroup(choices=names, value=picked), note)
 
 
+def do_face_crops(folder: str, selected: list[str]):
+    """③: write face close-up crops of the selected images into the folder and
+    add them to the selection, so the next Caption run covers them."""
+    from studio import faces
+
+    if not folder.strip() or not selected:
+        raise gr.Error("Load a folder and select the images to crop first.")
+    root = Path(folder.strip())
+    try:
+        written, found = faces.write_face_crops(
+            [root / n for n in selected], root,
+            hint=lambda p: read_caption(p) or p.stem)
+    except Exception as e:  # the face model download or opencv failed
+        raise gr.Error(f"Face crops failed: {e}") from e
+    if not written:
+        raise gr.Error("No face was big enough to crop: a face needs a 512 px square "
+                       "around it. Close-ups and high-res photos qualify; full-body "
+                       "shots rarely do.")
+    rows, gallery, picker, _ = load_caption_folder(
+        folder, list(dict.fromkeys(selected + [p.name for p in written])))
+    note = (f"Wrote {len(written)} face crop(s) (`face-*.png`) from {found} image(s) "
+            f"with a big enough face, and selected them: caption them with the rest. "
+            f"Mixed into the full set they sharpen the face.")
+    if len(written) < faces.FACE_SET_MIN:
+        note += (f" Fewer than {faces.FACE_SET_MIN}, so keep them mixed in; a "
+                 f"face-only set (④ Only face crops) needs more.")
+    return rows, gallery, picker, note
+
+
 def _resolve_captioner_config(captioner_key: str, gemini_model: str):
     """UI wrapper over the shared resolver — translates its error into gr.Error
     so the same logic serves the CLI without importing gradio."""
@@ -972,6 +1043,37 @@ def save_one_caption(folder: str, filename: str, text: str) -> str:
         raise gr.Error(f"Couldn't write {txt}: {e}. Check the file isn't read-only "
                        f"and the folder is still available.") from e
     return f"✅ Saved caption for {filename}"
+
+
+def _fr_folder(folder: str) -> Path:
+    path = Path((folder or "").strip())
+    if not folder or not path.is_dir():
+        raise gr.Error("Load a caption folder first.")
+    return path
+
+
+def find_replace(folder: str, find: str, repl: str, regex: bool, whole: bool,
+                 write: bool = False) -> str:
+    """Preview (write=False) or apply a bulk caption replace."""
+    from studio import caption_replace as CR
+
+    path = _fr_folder(folder)
+    try:
+        changes = CR.plan(path, find or "", repl or "", regex=regex, whole_words=whole)
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
+    if not write or not changes:
+        return CR.preview_markdown(changes)
+    backup = CR.apply(path, changes)
+    return (f"Changed {len(changes)} caption(s). Backup: `{backup.name}` "
+            f"(Undo restores it).\n\n" + CR.preview_markdown(changes))
+
+
+def find_replace_undo(folder: str) -> str:
+    from studio import caption_replace as CR
+
+    n = CR.undo_last(_fr_folder(folder))
+    return f"Restored {n} caption(s)." if n else "Nothing to undo in this folder."
 
 
 def _editor_labels(folder: Path, names: list[str]) -> list[tuple[str, str]]:
@@ -1523,9 +1625,14 @@ def on_trainer_change(trainer: str):
             gr.update(choices=optimizer_choices(trainer), value="adamw8bit"))
 
 
+def _offers_attn_only(preset) -> bool:
+    return bool(preset.attn_kwargs or preset.attn_args)
+
+
 def on_model_change(trainer: str, model_key: str):
     p = _preset(trainer, model_key)
-    return p.resolution, p.rank, p.alpha, p.epochs, p.lr, p.batch_size
+    return (p.resolution, p.rank, p.alpha, p.epochs, p.lr, p.batch_size,
+            gr.update(visible=_offers_attn_only(p), value=False))
 
 
 def _repeats(trainer: str, stats, epochs, batch_size, repeats, model_key: str = "") -> int:
@@ -1626,7 +1733,8 @@ def do_generate_train_config(trainer: str, model_key: str, dataset_dir: str,
                              multi_res: bool, dataset_type: str = "character",
                              style_key: str = shot_style.MATCH,
                              style_text: str = "", project_name: str = "",
-                             repeats=0, optimizer: str = "adamw8bit") -> str:
+                             repeats=0, optimizer: str = "adamw8bit",
+                             attn_only: bool = False) -> str:
     # ⑤'s "LoRA name" is the trained file's name, not the subject's — the one
     # identity-ish field that is legitimately its own (people want "-v2"). Blank
     # means "follow the header name", which is why it is not auto-filled: an
@@ -1665,7 +1773,8 @@ def do_generate_train_config(trainer: str, model_key: str, dataset_dir: str,
         resolution=int(resolution), rank=int(rank), alpha=int(alpha),
         epochs=max(1, int(epochs)), num_repeats=num_repeats, n_images=stats.n_images,
         lr=float(lr), optimizer=optimizer, batch_size=int(batch_size),
-        buckets=buckets, shot_style=style_key, shot_style_text=style_text)
+        buckets=buckets, shot_style=style_key, shot_style_text=style_text,
+        attn_only=bool(attn_only) and _offers_attn_only(preset))
     try:
         written, command = write_configs(cfg, install_path.strip())
     except OSError as e:
@@ -1703,6 +1812,8 @@ def do_generate_train_config(trainer: str, model_key: str, dataset_dir: str,
     mismatch = caption_mismatch_warning(preset, folder_caption_kind(ds))
     if mismatch:
         caveat += f"\n\n{mismatch}"
+    if preset.note:
+        caveat += f"\n\n{preset.note}"
     return (f"✅ Wrote:\n{files}\n\nDataset: {stats.n_images} images, "
             f"{stats.min_long_side}-{stats.max_long_side}px long side{bucket_note}\n"
             f"{exposure.replace('**', '')}\n\n"
@@ -1823,7 +1934,8 @@ def _quick_rows(start: pipeline.BuildStart) -> tuple[list[tuple[str, str, str]],
     for g in start.results:
         if g.path and g.path.exists():
             rows.append((str(g.path), str(g.path), _flagged(g.path, g.shot.id)))
-            keep.append(str(g.path))
+            if not _face_flag(g.path):  # a drifted face starts unticked
+                keep.append(str(g.path))
     return rows, keep
 
 
@@ -1839,6 +1951,11 @@ def _quick_note(start: pipeline.BuildStart) -> str:
         note += (f"\n\n<sub>Unticked: {', '.join(big)}. ① enlarged them, and a LoRA "
                  f"learns the upscaling blur as texture. They were still used as "
                  f"references; tick them to train on them anyway.</sub>")
+    drift = [g.shot.id for g in start.results if g.path and _face_flag(g.path)]
+    if drift:
+        note += (f"\n\n<sub>Unticked: {', '.join(drift)}. The face doesn't match your "
+                 f"photos closely (an automatic check, so look before deciding); tick "
+                 f"any that look right to you.</sub>")
     if start.results:
         note += "\n\nUntick anything that looks wrong, then press **Finish**."
     return note
@@ -1889,6 +2006,9 @@ def do_quick_build(files: list[str], name: str, trigger: str, dataset_type: str,
             progress=report)
     except Exception as e:
         raise gr.Error(f"Build failed: {e}") from e
+    if start.results:
+        progress(1.0, desc="Checking faces against your photos...")
+        _check_likeness(start.refs, [g.path for g in start.results])
     rows, keep = _quick_rows(start)
     boxes = gr.CheckboxGroup(choices=[(Path(v).name, v) for _, v, _ in rows], value=keep)
     return (start, rows, _picker_gallery(rows, keep), boxes, _quick_note(start),
@@ -2062,7 +2182,7 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                                                label="Captioner")
                     qb_front = gr.Checkbox(value=False,
                                            label="Prioritize this app's ComfyUI jobs")
-                    btn_qb_build = gr.Button("⚡ Build", variant="primary")
+                    btn_qb_build = gr.Button("1. Build the shots", variant="primary")
                 with gr.Column(scale=2):
                     qb_note = gr.Markdown()
                     qb_gallery = gr.Gallery(
@@ -2073,8 +2193,10 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                     qb_keep = gr.CheckboxGroup(label="✅ Kept: UNCHECK to leave out",
                                                choices=[], elem_id="dd-picks-quick")
                     qb_review = gr.Markdown()
-                    btn_qb_finish = gr.Button("✅ Finish: caption, export, write configs",
-                                              variant="primary")
+                    # Off until Build has shots: an equal-looking live button read as
+                    # a second way to start.
+                    btn_qb_finish = gr.Button("2. Finish: caption, export, write configs",
+                                              variant="primary", interactive=False)
                     qb_result = gr.Markdown()
             qb_state = gr.State(None)
             qb_rows = gr.State([])
@@ -2436,6 +2558,9 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                                                info="Clicks enlarge instead of selecting.")
                     cap_select = gr.CheckboxGroup(label="Images to caption", choices=[],
                                                   elem_id="dd-picks-cap")
+                    btn_cap_faces = gr.Button(
+                        "Add face close-up crops of the selected images (characters)",
+                        size="sm")
             test_caption = gr.Textbox(label="Test caption output", lines=4,
                                       info="Result of 🧪 Test — a dry run on one image "
                                            "that writes no sidecar.")
@@ -2474,6 +2599,24 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                 "datasets, tags that appear on nearly every image (drop-list candidates). "
                 "Runs automatically after captioning; click to re-check any loaded folder.")
             cap_analysis = gr.Markdown()
+            with gr.Accordion("Find & replace in every caption of this folder", open=False):
+                with gr.Row():
+                    fr_find = gr.Textbox(label="Find", scale=2,
+                                         placeholder="red sweater")
+                    fr_repl = gr.Textbox(label="Replace with (blank = delete)", scale=2,
+                                         placeholder="yellow sweater")
+                    fr_words = gr.Checkbox(value=True, label="Whole words only", scale=1,
+                                           info="'red' won't match 'redhead'.")
+                    fr_regex = gr.Checkbox(value=False, label="Regular expression", scale=1,
+                                           info="Python syntax; \\1 in the replacement "
+                                                "works.")
+                with gr.Row():
+                    btn_fr_preview = gr.Button("Preview")
+                    btn_fr_apply = gr.Button("Replace in all captions", variant="primary")
+                    btn_fr_undo = gr.Button("Undo last replace")
+                fr_result = gr.Markdown(
+                    "Preview first - nothing changes until you press Replace. Every replace "
+                    "keeps a backup in the folder's `.caption-backup`, so Undo restores it.")
 
         with gr.Tab("④ Export", id="export"):
             gr.Markdown("Package captioned images into a flat `NN.png` + `NN.txt` dataset "
@@ -2501,6 +2644,7 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                 btn_exp_all = gr.Button("Select all", size="sm")
                 btn_exp_none = gr.Button("Select none", size="sm")
                 btn_exp_captioned = gr.Button("Only images with a caption", size="sm")
+                btn_exp_faces = gr.Button("Only face crops", size="sm")
                 exp_zoom = gr.Checkbox(value=False, label="🔍 Zoom on click",
                                        elem_id="dd-zoom-exp",
                                        info="Clicks enlarge instead of selecting.")
@@ -2548,7 +2692,8 @@ with gr.Blocks(title="Dataset Deviser") as demo:
         with gr.Tab("⑤ Train (configs, optional)", id="train"):
             gr.Markdown(
                 "Generate a ready-to-edit LoRA training config for your dataset. "
-                "**ai-toolkit** produces a one-command `config.yaml` (`python run.py …`); "
+                "**ai-toolkit** produces a one-command `config.yaml` (`python run.py ...`) and "
+                "**OneTrainer** a `onetrainer.json` (run it, or load it in its UI); "
                 "**musubi-tuner**, **kohya** and **Fizgig** produce a `dataset.toml` plus a "
                 "command template where you fill in your local model paths. Every trainer "
                 "saves a checkpoint and renders fixed validation prompts each epoch; "
@@ -2561,7 +2706,8 @@ with gr.Blocks(title="Dataset Deviser") as demo:
             with gr.Row():
                 with gr.Column(scale=1):
                     tr_trainer = gr.Radio(TRAINER_CHOICES, value="ai-toolkit", label="Trainer",
-                                          info="ai-toolkit is one-command; musubi/kohya/Fizgig "
+                                          info="ai-toolkit and OneTrainer are one-command; "
+                                               "musubi/kohya/Fizgig "
                                                "emit a config plus a run-command template.")
                     tr_path = gr.Textbox(label="Trainer install path (saved on this machine)",
                                          value=_uc.get_trainer_path("ai-toolkit"),
@@ -2608,6 +2754,13 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                             info="AdamW8bit is every trainer's tested default. Prodigy "
                                  "picks its own step size and ignores the learning rate.")
                     tr_exposure = gr.Markdown()
+                    tr_attn = gr.Checkbox(
+                        value=False, label="Attention layers only (experimental)",
+                        visible=_offers_attn_only(_ai_presets[0]),
+                        info="Train only the attention layers. Smaller LoRA that keeps more "
+                             "of the base model's prompt-following; may learn a face less "
+                             "fully. Try it for a long run or a second version, not a "
+                             "first one.")
                     tr_multi_res = gr.Checkbox(
                         value=True, label="Multi-resolution buckets",
                         info="Bucket by the dataset's real aspect ratios instead of "
@@ -2729,6 +2882,7 @@ with gr.Blocks(title="Dataset Deviser") as demo:
          qb_held, qb_front],
         [qb_state, qb_rows, qb_gallery, qb_keep, qb_note, log_box, project_trigger])
     qb_keep.change(quick_review, [qb_state, qb_keep], [qb_review])
+    qb_state.change(lambda s: gr.update(interactive=bool(s)), [qb_state], [btn_qb_finish])
     btn_qb_finish.click(
         do_quick_finish,
         [qb_state, qb_keep, project_name, project_trigger, dataset_type, identity_policy,
@@ -2753,6 +2907,10 @@ with gr.Blocks(title="Dataset Deviser") as demo:
     btn_exp_all.click(_pick_all, [exp_rows], [exp_select])
     btn_exp_none.click(_pick_none, [exp_rows], [exp_select])
     btn_exp_captioned.click(_pick_captioned, [exp_rows], [exp_select])
+    btn_exp_faces.click(_pick_face_crops, [exp_rows], [exp_select])
+    btn_cap_faces.click(do_face_crops, [cap_folder, cap_select],
+                        [cap_rows, cap_gallery, cap_select, cap_note]) \
+                 .then(_editor_choices, [cap_folder], [cap_edit_file, cap_edit_names])
 
     btn_load.click(load_caption_folder, [cap_folder],
                    [cap_rows, cap_gallery, cap_select, cap_note]) \
@@ -2819,6 +2977,12 @@ with gr.Blocks(title="Dataset Deviser") as demo:
          cap_analysis, cap_carry]) \
                .then(_editor_choices, [cap_folder], [cap_edit_file, cap_edit_names])
     btn_lint.click(do_analyze_captions, [cap_folder, project_trigger], [cap_analysis])
+    _fr_in = [cap_folder, fr_find, fr_repl, fr_regex, fr_words]
+    btn_fr_preview.click(find_replace, _fr_in, [fr_result])
+    btn_fr_apply.click(lambda *a: find_replace(*a, write=True), _fr_in, [fr_result]) \
+                .then(load_one_caption, [cap_folder, cap_edit_file], [cap_edit_text])
+    btn_fr_undo.click(find_replace_undo, [cap_folder], [fr_result]) \
+               .then(load_one_caption, [cap_folder, cap_edit_file], [cap_edit_text])
     btn_send_export.click(send_captioned_to_export,
                           [exp_folders, exp_dup_dist, cap_carry],
                           [tabs, exp_rows, exp_gallery, exp_select, exp_preview_note])
@@ -2837,7 +3001,7 @@ with gr.Blocks(title="Dataset Deviser") as demo:
     tr_hparams = [tr_res, tr_rank, tr_alpha, tr_epochs, tr_lr, tr_batch]
     tr_trainer.change(on_trainer_change, [tr_trainer],
                       [tr_model, tr_path] + tr_hparams + [tr_optimizer])
-    tr_model.change(on_model_change, [tr_trainer, tr_model], tr_hparams)
+    tr_model.change(on_model_change, [tr_trainer, tr_model], tr_hparams + [tr_attn])
     tr_save_path.click(save_trainer_path, [tr_trainer, tr_path], [tr_path_note])
     btn_inspect.click(inspect_dataset, [tr_dataset, dataset_type], [tr_stats])
     # Epochs change with the trainer/model presets, so this follows them too.
@@ -2848,7 +3012,7 @@ with gr.Blocks(title="Dataset Deviser") as demo:
     tr_gen.click(do_generate_train_config,
                  [tr_trainer, tr_model, tr_dataset, tr_path, tr_name, project_trigger]
                  + tr_hparams + [tr_multi_res, dataset_type, gen_style, gen_style_text,
-                                 project_name, tr_repeats, tr_optimizer],
+                                 project_name, tr_repeats, tr_optimizer, tr_attn],
                  [tr_result])
 
     demo.load(_check_for_update, None, update_notice)
