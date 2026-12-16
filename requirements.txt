@@ -25,6 +25,7 @@ numpy>=1.26
 pandas>=2.0
 pyyaml>=6.0
 huggingface-hub>=0.24   # HF dataset publishing (④) + tagger/model downloads
+opencv-python-headless>=4.12   # face likeness and face crops (studio/faces.py, lazy), sparkle check
 
 # NOTE: onnxruntime (the WD/e621 tagger backend, ③) is installed by
 # setup.bat / setup.sh, NOT here — the CPU build (`onnxruntime`) or the CUDA

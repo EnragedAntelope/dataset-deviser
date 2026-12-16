@@ -6,7 +6,7 @@ settings; for a **concept**, 18 shots around one object — a turnaround plus fr
 For a **style**, bring your own images and get smart, correctly-framed captions. Either way the
 output is a flat folder that drops straight into any trainer
 (**ai-toolkit / kohya / OneTrainer / …**), plus a ready-to-edit **training config** for
-ai-toolkit, kohya, musubi or Fizgig, and a validation pack for picking the best checkpoint.
+ai-toolkit, kohya, musubi, Fizgig or OneTrainer, and a validation pack for picking the best checkpoint.
 
 ![Generate & curate tab](docs/images/ui-generate.png)
 
@@ -28,7 +28,7 @@ ai-toolkit, kohya, musubi or Fizgig, and a validation pack for picking the best 
   captions is what ④ preselects for export — nothing is silently re-added behind you.
 - **Trainer-ready output.** Flat `NN.png` + `NN.txt` (JPEG/WEBP sources keep their own extension; BMP/TIFF become PNG),
   `metadata.json`/`metadata.jsonl`, optional `.zip` and Hugging Face publish, and a generated config
-  for Flux / SDXL / Qwen-Image / Krea / Pony and more.
+  for Flux / SDXL / Qwen-Image / Krea / MOSS-Image / MiniMax H3 / Pony and more.
 - **Interruptible, and hard to derail.** **⏹ Stop** ends a long run after the current image and
   keeps everything finished so far. One unusable source never costs you the batch — it's skipped,
   named, and told you how to fix it, while the rest go through.
@@ -58,7 +58,7 @@ step auto-fills the next) or jump straight to the one you need.
 | ② Generate shots *(character + concept)* | ComfyUI: Fibo 2.0 Edit Turbo *(CC BY-NC 4.0)* or Qwen-Image 2.1 *(Qwen Research License)* | Gemini (Nano Banana) |
 | ③ Caption | Qwen3-VL-8B, JoyCaption, NSFW finetune, **WD + e621 taggers**, LM Studio / Ollama / any OpenAI endpoint | Gemini Flash, Groq free tier |
 | ④ Export | always local (+ optional **.zip** and **Hugging Face** publish) | — |
-| ⑤ Train config | ai-toolkit (incl. SDXL) / **kohya sd-scripts** / musubi-tuner / **Fizgig** | — |
+| ⑤ Train config | ai-toolkit (incl. SDXL) / **kohya sd-scripts** / musubi-tuner / **Fizgig** / **OneTrainer** | — |
 
 ## Dataset types
 
@@ -202,7 +202,18 @@ rest with *Skip images that already have a caption*, no double billing.
 After captioning, a one-click **health check** flags empty, too-short, trigger-missing or
 **identical** captions (the tell-tale of a captioner that returned junk) — and, for tag
 datasets, the tags that appear on *nearly every image* so you know exactly what to feed the
-drop-list. It's advisory: nothing is blocked or rewritten.
+drop-list. It's advisory: nothing is blocked or rewritten. The 77-token CLIP warning uses the
+real CLIP tokenizer when it can download it once, and an estimate offline.
+
+**Find & replace** fixes one word in every caption of the folder at once (*red sweater* to
+*mustard sweater*, or delete a phrase the captioner keeps adding). Preview shows each change
+first; every replace keeps a backup, so **Undo last replace** puts the captions back.
+
+**Face close-up crops** *(characters)*: select images and press **Add face close-up crops**.
+Each image with a large enough face gets a square crop around the head (`face-*.png`), picked
+for variety (turned heads, neutral expressions, no near-duplicates) and selected for captioning.
+Mixed into the dataset they sharpen the face. Close-ups and high-resolution photos qualify;
+full-body shots rarely do. ④'s **Only face crops** picks just them for a face-only set.
 
 | Captioner | Runs on | Notes |
 |---|---|---|
@@ -237,7 +248,8 @@ Both are handled by default, because both bit us:
 - **Same clothes in every image** → the LoRA learns the outfit as the character. The header's
   **Identity policy** is *Identity only* by default: every angle/pose shot gets a different
   outfit and the captions name the clothing. Pick *Signature costume* when the outfit **is** the
-  character (a superhero suit): outfits stay as drawn and captions leave them out.
+  character (a superhero suit): outfits stay as drawn and captions leave them out. Shoes vary
+  too: left unnamed, the model copies the reference's pair into every shot.
 - **Props copied into every shot** (a backpack in the reference → the LoRA thinks the backpack
   *is* the character). Best fix: **isolate the source in ①** and name anything held (a cup, a
   plate) in **Objects to remove** — SAM3 counts a held object as part of the person. The
@@ -249,6 +261,11 @@ turnaround, expressions, outfits) and can flag near-duplicates. If your only pho
 at the waist, ① says so: full-body shots will invent the legs, so add a full-body photo if you
 have one, or try ②'s **Anchor shot**, which builds every shot from one generated front view.
 
+For characters, ② compares each shot's face with your reference and marks the ones that drifted
+(*face may differ*); Quick build and `cli build` leave them out. A turned head or a face too
+small to read is never flagged. ② also marks a Gemini sparkle watermark in a corner, which a
+LoRA would learn.
+
 ## Picking the best checkpoint
 
 ⑤ sets training in **epochs**: every epoch saves a checkpoint and renders the same 8 test
@@ -256,6 +273,10 @@ prompts at the same seed. Leave **Repeats** at 0 and it sizes each epoch for you
 line shows the total. The `validation/` folder it writes holds the prompts, a short guide and a
 score sheet; the guide ends with a LoRA-strength sweep (0.6 to 1.4) for the epoch you pick. To test likeness fairly, set **Hold out N reference photos** in ④: those photos
 stay out of training, in a `-heldout` folder beside the dataset, to compare samples against.
+
+**Attention layers only** (⑤, experimental, off by default) trains a smaller LoRA on the
+attention layers alone, which keeps more of the base model's prompt-following. Try it for a
+second version rather than a first.
 
 ## CLI
 
@@ -313,6 +334,8 @@ Set or change any of them with `python cli.py keys` — they live only in a giti
   app process can while it's running; that's safe only behind the localhost bind, so never forward
   the port or add `share=True`.
 - Training configs are generated, never test-trained. Verify against your trainer's docs.
+- **The face check and face crops** download two small OpenCV face models (about 40 MB, from
+  Hugging Face) the first time they run. No face data leaves your machine.
 - **Update check:** one anonymous request to GitHub's public releases API on launch (cached
   24h); no data about you is sent. Disable with `LDS_UPDATE_CHECK_ENABLED=false`.
 

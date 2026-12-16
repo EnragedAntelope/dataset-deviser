@@ -13,8 +13,9 @@ Two advisories, in the same spirit as `quality.py` (sharpness/exposure) and
   is either intentional (`1girl`, `solo`) or a prime drop-list candidate — the
   report just shows the counts so the user decides.
 
-Pure Python (no numpy/model/network); the only I/O is reading `.txt` sidecars in
-the folder helper. Everything else is unit-tested string logic.
+Pure Python (no numpy/model); the I/O is reading `.txt` sidecars in the folder
+helper and, for tag datasets, fetching the small CLIP tokenizer once (falls back
+to an estimate offline). Everything else is unit-tested string logic.
 """
 
 from __future__ import annotations
@@ -42,12 +43,39 @@ def estimate_clip_tokens(caption: str) -> int:
     over one token per word, and each comma in a tag list is its own token. We use
     ~1.3 tokens/word + one per comma + two for the BOS/EOS markers, and round up —
     deliberately erring high so the 77-token truncation warning fires a little
-    early rather than missing a caption that will actually be cut. Exactness would
-    need the real CLIP tokenizer (kept as a possible future dependency).
+    early rather than missing a caption that will actually be cut. The fallback
+    for `clip_tokens` when the real tokenizer can't be fetched.
     """
     words = len(_words(caption))
     commas = caption.count(",")
     return math.ceil(words * 1.3) + commas + 2
+
+
+_CLIP_TOKENIZER: list = []  # [tokenizer or None] once tried; a list so tests can reset it
+
+
+def _clip_tokenizer():
+    """The real CLIP BPE tokenizer (a ~2 MB download, cached), or None offline.
+
+    Tried once per process: a failed download falls back to the estimate for the
+    rest of the session instead of retrying on every caption.
+    """
+    if not _CLIP_TOKENIZER:
+        try:
+            from tokenizers import Tokenizer
+
+            _CLIP_TOKENIZER.append(Tokenizer.from_pretrained("openai/clip-vit-large-patch14"))
+        except Exception:
+            _CLIP_TOKENIZER.append(None)
+    return _CLIP_TOKENIZER[0]
+
+
+def clip_tokens(caption: str) -> tuple[int, bool]:
+    """(CLIP token count incl. BOS/EOS, exact?) - exact when the tokenizer loads."""
+    tok = _clip_tokenizer()
+    if tok is None:
+        return estimate_clip_tokens(caption), False
+    return len(tok.encode(caption).ids), True
 
 
 def _norm(text: str) -> str:
@@ -64,6 +92,7 @@ class LintReport:
     missing_trigger: list[str] = field(default_factory=list)
     # Captions estimated to exceed CLIP's 77-token limit (tag datasets only).
     too_long: list[str] = field(default_factory=list)
+    clip_exact: bool = False  # too_long came from the real tokenizer, not the estimate
     # (caption preview, [image names]) for captions repeated verbatim.
     duplicates: list[tuple[str, list[str]]] = field(default_factory=list)
 
@@ -102,8 +131,10 @@ def lint_captions(
             report.short.append(name)
         if trig and not _norm(text).startswith(trig):
             report.missing_trigger.append(name)
-        if clip_limit and estimate_clip_tokens(text) > clip_limit:
-            report.too_long.append(name)
+        if clip_limit:
+            count, report.clip_exact = clip_tokens(text)
+            if count > clip_limit:
+                report.too_long.append(name)
         seen.setdefault(_norm(text), []).append(name)
     for norm_text, names in seen.items():
         if len(names) > 1:
@@ -237,8 +268,9 @@ def markdown_summary(
         if report.short:
             lines.append(f"- ⚠ **{len(report.short)} very short:** {_names(report.short)}")
         if report.too_long:
-            lines.append(f"- ✂️ **{len(report.too_long)} likely over CLIP's 77-token "
-                         f"limit** (SDXL/Illustrious/Pony will truncate; token estimate): "
+            how = "exact count" if report.clip_exact else "token estimate, offline"
+            lines.append(f"- **{len(report.too_long)} over CLIP's 77-token "
+                         f"limit** (SDXL/Illustrious/Pony will truncate; {how}): "
                          f"{_names(report.too_long)}")
         if report.duplicates:
             groups = "; ".join(f"{_names(names)} = “{preview}”"

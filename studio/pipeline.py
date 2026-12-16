@@ -23,6 +23,26 @@ from studio.shotplan import Shot, apply_prop_exclusion, apply_wardrobe
 ProgressFn = Callable[[str], None]
 ANCHOR_SHOT = "angle-front"
 
+# Fibo 2.0 (engine "comfyui") will not frame tighter than the whole object: two
+# rewordings of each still drew it entire, front-on (a watch and a camera, 2026-12).
+# These concept shots are cut from the centre of what it draws instead; the value is
+# the share of each side kept. At 4 MP that leaves roughly 900 and 1300 px squares.
+LOCAL_CROPS = {"framing-detail": 0.45, "framing-close": 0.65}
+
+
+def crop_center(path: Path, share: float) -> None:
+    """Keep the central `share` of each side of the image, in place."""
+    from PIL import Image
+
+    with Image.open(path) as im:
+        im.load()
+    w, h = im.size
+    cw, ch = round(w * share), round(h * share)
+    left, top = (w - cw) // 2, (h - ch) // 2
+    tmp = path.with_suffix(".crop.png")
+    im.crop((left, top, left + cw, top + ch)).save(tmp)
+    tmp.replace(path)
+
 
 @dataclass
 class GenResult:
@@ -175,6 +195,10 @@ def generate_shots(
         progress(f"[{i}/{len(todo)}] {shot.id} ({engine_key})...")
         try:
             engine.generate(shot_sources, shot, out, seed)
+            share = LOCAL_CROPS.get(shot.id) if engine_key == "comfyui" else None
+            if share:
+                crop_center(out, share)
+                progress(f"  cropped to the centre {share:.0%} (Fibo draws the whole object)")
             if isolate_angles and shot.kind == "angle":
                 # Angle shots are turnaround views; strip whatever background
                 # the model invented so props can't leak into the dataset.

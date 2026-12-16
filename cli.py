@@ -517,7 +517,7 @@ def build(
     holdout: int = typer.Option(
         0, help="Keep N real photos out of training, in a -heldout folder, as a likeness test"),
     trainer: str = typer.Option(
-        "", help="Also write ⑤ configs for this trainer (ai-toolkit | kohya | musubi | fizgig)"),
+        "", help="Also write ⑤ configs for this trainer (ai-toolkit | kohya | musubi | fizgig | onetrainer)"),
     model: str = typer.Option(
         "", help="Base model key for --trainer (default: its first). "
                  + "; ".join(f"{t}: " + ", ".join(m.key for m in ms)
@@ -561,6 +561,16 @@ def build(
         typer.echo("No source image could be preprocessed; aborting.")
         raise typer.Exit(1)
     kept = [r.path for r in start.results if r.path]
+    if kept and dtype == "character":
+        # Same default as Quick build, which starts these unticked.
+        from studio.faces import check_shots
+
+        drift = [p for p, lk in check_shots(start.refs, kept).items() if lk.flagged]
+        if drift:
+            typer.echo(f"Left out {len(drift)} shot(s) whose face doesn't match the "
+                       f"references: {', '.join(p.name for p in drift)} (still in "
+                       f"{drift[0].parent}).")
+            kept = [p for p in kept if p not in drift]
     if dtype != "style" and not kept:
         typer.echo("No shots succeeded; aborting before captioning.")
         raise typer.Exit(1)

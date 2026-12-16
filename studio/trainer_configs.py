@@ -67,6 +67,7 @@ TRAINERS = {
     "musubi": "kohya-ss musubi-tuner (dataset.toml + command template)",
     "kohya": "kohya-ss sd-scripts (SDXL LoRA — dataset.toml + command)",
     "fizgig": "Fizgig (Krea 2 / Qwen Image 2.1 / Klein — dataset.toml + command)",
+    "onetrainer": "OneTrainer (Krea 2 - one config.json: python scripts/train.py)",
 }
 
 
@@ -129,9 +130,23 @@ class ModelPreset(BaseModel):
     # Steps auto repeats aim at; 0 = the dataset rule (dataset_stats.target_steps,
     # or FIZGIG_TARGET_STEPS on Fizgig).
     target_steps: int = 0
+    # ai-toolkit network.network_kwargs the arch needs (layers to leave untrained).
+    network_kwargs: dict = {}
+    # "Attention layers only" (⑤, opt-in). ai-toolkit: kwargs merged into
+    # network_kwargs; musubi: the --network_args value. Empty = not offered for
+    # this preset (fused or unverified layer names).
+    attn_kwargs: dict = {}
+    attn_args: str = ""
+    # Shown with ⑤'s result: what this model needs that the config can't say.
+    note: str = ""
 
 
 _SHIFT = "--timestep_sampling shift --weighting_scheme none --discrete_flow_shift {}"
+# Attention-only targets, matched against each trainer's real module names.
+# ai-toolkit: substring match (only_if_contains / ignore_if_contains). musubi:
+# full-match regexes; include only re-adds what exclude dropped, so drop all first.
+_ATTN = {"only_if_contains": ["attn"]}
+_MUSUBI_ATTN = "\"exclude_patterns=['.*']\" \"include_patterns=['.*\\.{}\\..*']\""
 
 # Curated, extensible — not exhaustive. Where a model's canonical HF id or
 # musubi script is not something we can guarantee, it is a <<FILL>> placeholder
@@ -140,11 +155,11 @@ TRAINER_MODELS: dict[str, list[ModelPreset]] = {
     "ai-toolkit": [
         ModelPreset(key="flux-dev", label="FLUX.1-dev",
                     name_or_path="black-forest-labs/FLUX.1-dev", arch="flux",
-                    is_flux=True),
+                    is_flux=True, attn_kwargs=_ATTN),
         ModelPreset(key="flux2", label="FLUX.2",
                     name_or_path="black-forest-labs/FLUX.2-dev", arch="flux2"),
         ModelPreset(key="qwen-image", label="Qwen-Image",
-                    name_or_path="Qwen/Qwen-Image", arch="qwen_image"),
+                    name_or_path="Qwen/Qwen-Image", arch="qwen_image", attn_kwargs=_ATTN),
         # SDXL is not flow-matching: it wants the ddpm scheduler and higher CFG,
         # and is small enough to train unquantized. Pairs with Danbooru/e621 tag
         # captions (③), which is what these checkpoints are trained on.
@@ -167,7 +182,8 @@ TRAINER_MODELS: dict[str, list[ModelPreset]] = {
                     name_or_path="Tongyi-MAI/Z-Image", arch="zimage",
                     timestep_type="weighted", sample_steps=30,
                     model_extras={"quantize_te": True, "low_vram": True,
-                                  "qtype": "qfloat8"}),
+                                  "qtype": "qfloat8"},
+                    attn_kwargs={"only_if_contains": ["attention"]}),
         # Key stays "krea" so saved ⑤ settings still find it. Train on Raw:
         # Turbo is distilled, and samples use Raw's own 28 steps / CFG 5.5.
         # Rank 32, 2e-4, EMA 0.99 and about 2000 steps is a tested community Krea 2
@@ -179,7 +195,45 @@ TRAINER_MODELS: dict[str, list[ModelPreset]] = {
                     model_extras={"quantize_te": True, "low_vram": True},
                     train_extras={"ema_config": {"use_ema": True, "ema_decay": 0.99},
                                   "cache_text_embeddings": True},
-                    rank=32, alpha=32, lr=2e-4, target_steps=2000),
+                    rank=32, alpha=32, lr=2e-4, target_steps=2000,
+                    # Per-block attention only; the text-fusion stack has its own.
+                    attn_kwargs={"only_if_contains": ["attn"],
+                                 "ignore_if_contains": ["txtfusion"]}),
+        # Base, not SFT: ai-toolkit's Base default. Block 22 stays untrained (CFG
+        # skips it on the negative branch). Rank 16, 1e-4 and 1000 steps is a
+        # measured character run: likeness peaked by step 1000, later steps learned
+        # the source photos' sharpening. Base samples need 50 steps at CFG 3.
+        ModelPreset(key="moss", label="MOSS-Image (Base)",
+                    name_or_path="OpenMOSS-Team/MOSS-Image-Base", arch="moss_image",
+                    timestep_type="shift", sample_guidance=3.0, sample_steps=50,
+                    model_extras={"qtype": "convrot8", "quantize_te": True,
+                                  "qtype_te": "convrot8", "low_vram": True},
+                    train_extras={"cache_text_embeddings": True},
+                    network_kwargs={"ignore_if_contains": ["layers.22."]},
+                    target_steps=1000,
+                    note="MOSS-Image learns the look of the photos along with the "
+                         "subject: from real, sharpened photos it picks up crunchy, "
+                         "over-sharpened skin. If yours are like that, use Find & replace "
+                         "in ③ to end every caption with a sentence that names it (for "
+                         "example 'It is a sharpened, high-contrast press photograph.') so "
+                         "the look stays out of the trigger. Test renders on Base need about "
+                         "50 steps at CFG 3, or a working LoRA looks broken."),
+        # Distilled (6 steps, no CFG): trains through ostris' training adapter.
+        # Rank 32, 2.5e-4, about 2500 steps is a tested community character run
+        # (rank 16 at 1e-4 underfit). Needs ai-toolkit 0.13.42 or newer.
+        ModelPreset(key="h3", label="MiniMax-H3-Image",
+                    name_or_path="Comfy-Org/MiniMax-H3-Image", arch="minimax_h3_image",
+                    timestep_type="shift", sample_guidance=1.0, sample_steps=6,
+                    model_extras={"qtype": "convrot8", "quantize_te": True,
+                                  "qtype_te": "convrot8", "low_vram": True,
+                                  "assistant_lora_path": "ostris/minimax_h3_training_adapter/"
+                                  "minimax_h3_image_training_adapter_v1.safetensors"},
+                    train_extras={"cache_text_embeddings": True},
+                    network_kwargs={"ignore_if_contains": ["adaln_proj"]},
+                    rank=32, alpha=32, lr=2.5e-4, target_steps=2500,
+                    note="MiniMax-H3-Image needs ai-toolkit 0.13.42 or newer, and on a "
+                         "24-32 GB card expect to turn on layer offloading. Use the LoRA "
+                         "at 6 steps, guidance 1."),
         ModelPreset(key="custom", label="Custom (edit name_or_path below)",
                     name_or_path="<<FILL: your model name_or_path>>", arch="flux"),
     ],
@@ -187,7 +241,7 @@ TRAINER_MODELS: dict[str, list[ModelPreset]] = {
         ModelPreset(key="qwen-image", label="Qwen-Image", arch="qwen_image",
                     musubi_script="qwen_image_train_network.py",
                     network_module="networks.lora_qwen_image", musubi_version="original",
-                    musubi_args=_SHIFT.format(2.2)),
+                    musubi_args=_SHIFT.format(2.2), attn_args=_MUSUBI_ATTN.format("attn")),
         ModelPreset(key="flux-kontext", label="FLUX.1 Kontext", arch="flux_kontext",
                     musubi_script="flux_kontext_train_network.py",
                     network_module="networks.lora_flux",
@@ -199,7 +253,8 @@ TRAINER_MODELS: dict[str, list[ModelPreset]] = {
                     musubi_args="--timestep_sampling flux2_shift --weighting_scheme none"),
         ModelPreset(key="zimage", label="Z-Image", arch="zimage",
                     musubi_script="zimage_train_network.py",
-                    network_module="networks.lora_zimage", musubi_args=_SHIFT.format(2.0)),
+                    network_module="networks.lora_zimage", musubi_args=_SHIFT.format(2.0),
+                    attn_args=_MUSUBI_ATTN.format("attention")),
         # docs/krea2.md: --dit is the Raw checkpoint. Samples render on Turbo
         # (how the LoRA is used): CFG off, 8 steps.
         ModelPreset(key="krea2", label="Krea 2 (Raw)", arch="krea2",
@@ -208,7 +263,10 @@ TRAINER_MODELS: dict[str, list[ModelPreset]] = {
                     musubi_args=_SHIFT.format(2.5)
                     + " --turbo_dit <<FILL: Krea 2 Turbo DiT path (samples only)>>",
                     sample_line_args="--l 1 --s 8", sample_guidance=1.0, sample_steps=8,
-                    rank=32, alpha=32),
+                    rank=32, alpha=32,
+                    # docs/krea2.md: the model authors' long-run attention-only set.
+                    attn_args="\"exclude_patterns=['.*\\.mlp\\..*','first','last\\.linear',"
+                              "'tmlp\\..*','txtmlp\\..*','tproj\\.1','txtfusion\\..*']\""),
     ],
     # kohya-ss sd-scripts is the standard SDXL LoRA trainer — the natural home for
     # the Danbooru/e621 tag captions (③). SDXL base is a runnable HF id; a family
@@ -228,6 +286,16 @@ TRAINER_MODELS: dict[str, list[ModelPreset]] = {
     # preset is the GUI's default recipe — adaptive LR (which ignores
     # --learning_rate), EMA, and the speed LoRA / adapter it renders and trains
     # with. Auto repeats aim at the preset's target_steps, else FIZGIG_TARGET_STEPS.
+    # OneTrainer: `arch` is its model_type. The Krea 2 preset is OneTrainer's own
+    # "#krea2 LoRA 24GB" plus a tested community character template (rank 16,
+    # alpha 1, 3e-4 constant after 200 warmup steps, batch 2, 512 px). compile is
+    # off: on a smoke run it spent 24 minutes building kernels before step one.
+    "onetrainer": [
+        ModelPreset(key="krea2", label="Krea 2 (Raw)", name_or_path="krea/Krea-2-Raw",
+                    arch="KREA_2", sample_guidance=5.5, sample_steps=28, resolution=512,
+                    rank=16, alpha=1, lr=3e-4, batch_size=2, target_steps=1500,
+                    attn_kwargs={"layer_filter": "attn", "layer_filter_preset": "attn-only"}),
+    ],
     "fizgig": [
         # Not the GUI default (rank 8, 30 epochs): rank 32 / alpha 32 beat LoKr and
         # Prodigy in an A/B (2026-11). About 2000 steps beat about 800 on likeness
@@ -282,6 +350,17 @@ class TrainConfig(BaseModel):
     # every pre-0.15.1 config byte-identical.
     shot_style: str = "match"
     shot_style_text: str = ""
+    # Train only the attention layers (where the preset offers it). Off by default.
+    attn_only: bool = False
+
+
+def _network_kwargs(cfg: TrainConfig) -> dict:
+    """The preset's own network_kwargs plus, when asked, its attention-only filter."""
+    kw = {k: list(v) for k, v in cfg.model.network_kwargs.items()}
+    if cfg.attn_only:
+        for k, v in cfg.model.attn_kwargs.items():
+            kw[k] = kw.get(k, []) + [x for x in v if x not in kw.get(k, [])]
+    return kw
 
 
 def validation_prompts(cfg: TrainConfig) -> list[str]:
@@ -389,6 +468,9 @@ def render_aitoolkit_yaml(cfg: TrainConfig) -> str:
     # A safety net for a hand-edited caption that lost the trigger: ai-toolkit adds
     # it to any caption that lacks it, and to sample prompts with [trigger].
     trigger = f"      trigger_word: {_yaml_str(cfg.trigger)}\n" if cfg.trigger.strip() else ""
+    net_kw = _network_kwargs(cfg)
+    network_kwargs = ("        network_kwargs:\n" + "".join(
+        f"          {k}: {json.dumps(v)}\n" for k, v in net_kw.items())) if net_kw else ""
     return (
         "# ai-toolkit LoRA config generated by Dataset Deviser.\n"
         "# Run from your ai-toolkit install:  python run.py <this file>\n"
@@ -406,6 +488,7 @@ def render_aitoolkit_yaml(cfg: TrainConfig) -> str:
         "        type: lora\n"
         f"        linear: {cfg.rank}\n"
         f"        linear_alpha: {cfg.alpha}\n"
+        f"{network_kwargs}"
         "      save:\n"
         "        dtype: float16\n"
         f"        save_every: {per_epoch}\n"
@@ -476,6 +559,60 @@ def render_musubi_toml(cfg: TrainConfig) -> str:
     )
 
 
+ONETRAINER_CONFIG_VERSION = 14  # the TrainConfig schema these keys are written in
+
+
+def render_onetrainer_json(cfg: TrainConfig) -> str:
+    """A OneTrainer config.json holding only the keys that differ from its defaults.
+
+    OneTrainer fills every missing key with its own default, so this survives
+    schema additions; `__version` stops its migrations from rewriting our keys.
+    """
+    m = cfg.model
+    layers = {"layer_filter": "attn,ff", "layer_filter_preset": "attn-mlp"}
+    if cfg.attn_only:
+        layers.update(m.attn_kwargs)
+    optimizer = ({"optimizer": "PRODIGY", **PRODIGY_ARGS} if cfg.optimizer == "prodigy"
+                 else {"optimizer": "ADAMW_8BIT"})
+    samples = [{"prompt": p, "width": cfg.resolution, "height": cfg.resolution,
+                "seed": VALIDATION_SEED, "random_seed": False,
+                "diffusion_steps": m.sample_steps, "cfg_scale": m.sample_guidance}
+               for p in validation_prompts(cfg)]
+    data = {
+        "__version": ONETRAINER_CONFIG_VERSION,
+        "training_method": "LORA", "model_type": m.arch,
+        "base_model_name": m.name_or_path,
+        "workspace_dir": f"workspace/{cfg.name}", "cache_dir": f"workspace-cache/{cfg.name}",
+        "run_name": cfg.name, "output_model_format": "COMFY_LORA",
+        "output_dtype": "BFLOAT_16", "train_dtype": "BFLOAT_16", "weight_dtype": "BFLOAT_16",
+        "attention_mechanism": "CUDNN", "compile": False,
+        "transformer": {"train": True, "weight_dtype": "INT_W8A8"},
+        "text_encoder": {"train": False, "weight_dtype": "FLOAT_8"},
+        "vae": {"weight_dtype": "FLOAT_32"},
+        "timestep_distribution": "LOGIT_NORMAL",
+        **layers, "quantization": dict(layers),
+        "resolution": str(cfg.resolution), "aspect_ratio_bucketing": True,
+        "batch_size": cfg.batch_size, "epochs": cfg.epochs,
+        "learning_rate": 1.0 if cfg.optimizer == "prodigy" else cfg.lr,
+        "learning_rate_scheduler": "CONSTANT", "learning_rate_warmup_steps": 200.0,
+        "optimizer": optimizer, "lora_rank": cfg.rank, "lora_alpha": float(cfg.alpha),
+        "ema": "OFF",
+        "concepts": [{"name": cfg.name, "path": str(cfg.dataset_dir),
+                      "balancing": float(cfg.num_repeats), "balancing_strategy": "REPEATS",
+                      "image": {"enable_random_flip": False},
+                      "text": {"prompt_source": "sample"}}],
+        "samples": samples, "sample_after": 1, "sample_after_unit": "EPOCH",
+        "save_every": 1, "save_every_unit": "EPOCH",
+    }
+    return json.dumps(data, indent=2) + "\n"
+
+
+def onetrainer_command(install_path: str, config_path: Path) -> str:
+    base = install_path.strip() or "<<FILL: path to your OneTrainer install>>"
+    return (f'cd "{base}" && python scripts/train.py --config-path "{config_path.as_posix()}"\n'
+            "# Or open it in OneTrainer's UI (Load config). Run its venv's python.")
+
+
 def aitoolkit_command(install_path: str, config_path: Path) -> str:
     base = install_path.strip() or "<<FILL: path to your ai-toolkit install>>"
     return f'cd "{base}" && python run.py "{config_path.as_posix()}"'
@@ -532,7 +669,8 @@ def musubi_command(install_path: str, toml_path: Path, cfg: TrainConfig,
         f"  --network_module {m.network_module} \\\n"
         f"  --network_dim {cfg.rank} \\\n"
         f"  --network_alpha {cfg.alpha} \\\n"
-        f"  --max_train_epochs {cfg.epochs} --save_every_n_epochs 1 "
+        + (f"  --network_args {m.attn_args} \\\n" if cfg.attn_only and m.attn_args else "")
+        + f"  --max_train_epochs {cfg.epochs} --save_every_n_epochs 1 "
         f"--seed {VALIDATION_SEED} \\\n"
         f"{_sampling(prompts_path)}"
         f'  --output_dir output --output_name "{cfg.name}"\n'
@@ -672,8 +810,8 @@ def _heldout(dataset_dir: Path) -> dict:
 
 def _guide(cfg: TrainConfig, prompts: list[str]) -> str:
     m = cfg.model
-    if m.arch.startswith("krea2"):
-        settings = ("Use the LoRA on **Krea 2 Turbo**: 8 steps, CFG 1. On Raw: 28 steps, "
+    if m.arch.lower().replace("_", "").startswith("krea2"):  # OneTrainer says KREA_2
+        settings =("Use the LoRA on **Krea 2 Turbo**: 8 steps, CFG 1. On Raw: 28 steps, "
                     "CFG 5.5.")
     else:
         settings = (f"{m.label}: {m.sample_steps} steps, CFG {m.sample_guidance:g} — the "
@@ -758,6 +896,9 @@ def write_configs(cfg: TrainConfig, install_path: str = "") -> tuple[list[Path],
     elif cfg.trainer == "musubi":
         path = _write(ds / "dataset.toml", render_musubi_toml(cfg))
         command = musubi_command(install_path, path, cfg, prompts_path)
+    elif cfg.trainer == "onetrainer":
+        path = _write(ds / "onetrainer.json", render_onetrainer_json(cfg))
+        command = onetrainer_command(install_path, path)
     else:  # fizgig reads musubi's dataset.toml shape
         path = _write(ds / "fizgig-dataset.toml", render_musubi_toml(cfg))
         command = fizgig_command(install_path, path, cfg, prompts_path)

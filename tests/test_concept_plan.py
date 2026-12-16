@@ -185,3 +185,51 @@ def test_concept_plan_shots_are_valid_shot_models() -> None:
         assert isinstance(shot, Shot)
         # Round-trips through the ② dataframe / YAML plan files unchanged.
         assert Shot(**shot.model_dump()) == shot
+
+
+def test_concept_back_views_turn_the_object_around() -> None:
+    # Fibo 2.0 drew the front for "seen directly from behind" (a pocket watch, 2026-12).
+    shots = {s.id: s for s in concept_plan("the watch")}
+    for sid in ("angle-back", "angle-back-left", "angle-back-right"):
+        assert "back faces the camera" in shots[sid].local_prompt, sid
+
+
+def test_concept_views_name_the_rotation_not_the_camera() -> None:
+    # On Fibo, "from the right side in full profile" and "a high camera angle" came back as
+    # front views of a camera, and the back views chained off the sides inherited it.
+    shots = {s.id: s for s in concept_plan("the camera")}
+    assert "front points toward the left edge" in shots["angle-right"].local_prompt
+    assert "front points toward the right edge" in shots["angle-left"].local_prompt
+    assert "straight down onto its top" in shots["angle-high"].local_prompt
+    settings = [s.setting for s in shots.values()]
+    assert settings.count("on a wooden tabletop in a warmly lit room") <= 2
+
+
+def test_outfit_skips_a_title_in_the_name() -> None:
+    # "Dr." used to take the outfit: "the same Dr., wearing ... Quill".
+    shot = default_plan("Dr. Mara Quill")[0].model_copy(update={"outfit": "a red coat"})
+    for prompt in (apply_wardrobe(shot).local_prompt, apply_wardrobe(shot).cloud_prompt):
+        assert "Dr. Mara Quill" in prompt and "Dr.," not in prompt
+        assert prompt.count("wearing a red coat") == 1
+
+
+def test_fibo_detail_and_close_are_cut_from_the_centre(tmp_path, monkeypatch) -> None:
+    # Fibo draws the whole object for detail/close; the pipeline crops instead.
+    from PIL import Image
+
+    from studio import pipeline
+
+    class FakeEngine:
+        def generate(self, sources, shot, out_path, seed):
+            Image.new("RGB", (2000, 1000)).save(out_path)
+            return out_path
+
+    monkeypatch.setattr(pipeline, "make_engine", lambda *a, **kw: FakeEngine())
+    plan = [s for s in concept_plan("the camera") if s.id.startswith("framing-")]
+    for engine, sizes in (("comfyui", {"framing-detail": (900, 450),
+                                       "framing-close": (1300, 650)}),
+                          ("gemini", {})):
+        res = pipeline.generate_shots([tmp_path / "ref.png"], plan, engine, tmp_path / engine,
+                                      progress=lambda _m: None)
+        for r in res:
+            assert Image.open(r.path).size == sizes.get(r.shot.id, (2000, 1000)), r.shot.id

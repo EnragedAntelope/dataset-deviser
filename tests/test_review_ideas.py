@@ -31,6 +31,24 @@ def test_estimate_clip_tokens_grows_with_length() -> None:
     assert short < CL.CLIP_TOKEN_LIMIT < long
 
 
+def test_exact_clip_count_used_when_tokenizer_loads(monkeypatch) -> None:
+    class Enc:
+        def __init__(self, n):
+            self.ids = list(range(n))
+
+    class FakeTok:  # counts one token per character: makes "exact" observable
+        def encode(self, text):
+            return Enc(len(text))
+
+    monkeypatch.setattr(CL, "_CLIP_TOKENIZER", [FakeTok()])
+    assert CL.clip_tokens("abc") == (3, True)
+    report, _ = CL.analyze_pairs([("a.png", "x" * 30 + ", " + "y" * 60), ("b.png", "p, q")])
+    assert report.too_long == ["a.png"] and report.clip_exact
+    assert "exact count" in CL.markdown_summary(report, [])
+    monkeypatch.setattr(CL, "_CLIP_TOKENIZER", [None])  # offline: estimate, labelled
+    assert CL.clip_tokens("abc") == (CL.estimate_clip_tokens("abc"), False)
+
+
 def test_analyze_pairs_flags_long_tag_captions_only() -> None:
     long_tags = ", ".join(f"tag{i}" for i in range(90))  # tag-like, very long
     pairs = [("a.png", long_tags), ("b.png", "trig, standing, smiling")]

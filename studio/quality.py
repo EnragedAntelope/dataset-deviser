@@ -98,4 +98,49 @@ def composition_flags(path: Path) -> list[str]:
         flags.append("low contrast")
     if (t := tone(path)) != "colour":
         flags.append(t)  # in a colour set it teaches the trigger "sometimes grey"
+    try:
+        if sparkle(path) >= SPARKLE:
+            flags.append("Gemini sparkle mark")
+    except (ImportError, OSError):
+        pass  # no cv2: the check is advisory
     return flags
+
+
+# Gemini's visible watermark: a four-point star about 7% in from the bottom-right
+# corner, 4-9% of the short side. A LoRA trained on it learns to draw it. Four
+# known marked images scored 0.83-0.90; thousands of clean ones at most 0.79.
+SPARKLE = 0.81
+
+
+def _star(size: int) -> np.ndarray:
+    r = size / 2
+    y, x = np.mgrid[-r:r:complex(0, size), -r:r:complex(0, size)]
+    t = ((np.abs(x / r) ** (2 / 3) + np.abs(y / r) ** (2 / 3)) <= 1).astype(np.float32)
+    return t - t.mean()
+
+
+def sparkle(path: Path) -> float:
+    """How strongly the bottom-right corner matches the sparkle (0-1)."""
+    import cv2
+
+    with Image.open(path) as im:
+        im.draft("L", (768, 768))
+        gray = im.convert("L")
+        gray.thumbnail((768, 768), Image.Resampling.LANCZOS)
+        img = np.asarray(gray, dtype=np.float32)
+    h, w = img.shape
+    side = int(min(h, w) * 0.15)
+    corner = img[h - side:, w - side:]
+    hp = corner - cv2.GaussianBlur(corner, (0, 0), 6)
+    best = 0.0
+    for size in range(max(5, int(min(h, w) * 0.04)), int(min(h, w) * 0.09), 3):
+        if hp.shape[0] <= size or hp.shape[1] <= size:
+            break
+        r = cv2.matchTemplate(hp, _star(size), cv2.TM_CCOEFF_NORMED)
+        k = np.ones((size, size), np.float32) / size / size
+        o = size // 2
+        m = cv2.filter2D(hp, -1, k)[o:o + r.shape[0], o:o + r.shape[1]]
+        m2 = cv2.filter2D(hp * hp, -1, k)[o:o + r.shape[0], o:o + r.shape[1]]
+        r[np.sqrt(np.maximum(m2 - m * m, 0)) < 4] = 0  # a flat patch matches anything
+        best = max(best, float(r.max()))
+    return best

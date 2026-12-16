@@ -139,10 +139,11 @@ def test_optimizer_reaches_the_config_and_fizgig_ignores_prodigy(tmp_path: Path)
     out = A.do_generate_train_config("fizgig", "krea2", str(folder), "", "lora", "trg",
                                      1024, 8, 8, 30, 1e-4, 1, False, optimizer="prodigy")
     assert "Prodigy" not in out and "--optimizer_type adamw8bit" in out
-    # The ⑤ dropdown is the last generate input and follows the trainer.
+    # The ⑤ dropdown is wired (just before attention-only) and follows the trainer.
     deps = [d for d in A.demo.fns.values()
             if getattr(getattr(d, "fn", None), "__name__", "") == "do_generate_train_config"]
-    assert deps[0].inputs[-1].label == "Optimizer"
+    assert [i.label for i in deps[0].inputs[-2:]] == [
+        "Optimizer", "Attention layers only (experimental)"]
     update = A.on_trainer_change("fizgig")[-1]
     assert update["choices"] == [("AdamW8bit (recommended)", "adamw8bit")]
 
