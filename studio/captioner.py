@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
-from PIL import Image
+from PIL import Image, ImageOps
 
 from studio import config
 from studio.config import (
@@ -162,11 +162,13 @@ class Captioner:
             return ", ".join(self._load_tagger().tag(image_path))
         instruction = self.spec.prompt_for(style, dataset_type, sparse,
                                            identity).format(subject=subject)
-        if self.spec.backend == "openai":
-            return _clean(self._caption_openai(image_path, instruction))
-        if self.spec.backend == "gemini":
-            return _clean(self._caption_gemini(image_path, instruction))
-        return _clean(self._caption_transformers(image_path, instruction))
+        call = {"openai": self._caption_openai, "gemini": self._caption_gemini}.get(
+            self.spec.backend, self._caption_transformers)
+        text = _clean(call(image_path, instruction))
+        if not text:  # else the trigger alone would be saved as a finished caption
+            raise RuntimeError(f"{self.spec.label}: empty response (a content refusal, or "
+                               f"the model's reasoning used up its token limit)")
+        return text
 
     def load(self) -> None:
         if self.spec.backend == "transformers":
@@ -230,7 +232,7 @@ class Captioner:
         self._load_transformers()
         # Capped at the training size: a full-res phone photo otherwise becomes
         # thousands of vision tokens and a VRAM spike for no better caption.
-        image = Image.open(image_path).convert("RGB")
+        image = ImageOps.exif_transpose(Image.open(image_path)).convert("RGB")
         image.thumbnail((LOCAL_VLM_MAX_SIDE, LOCAL_VLM_MAX_SIDE), Image.LANCZOS)
         messages = []
         if self.spec.prompt_style == "llava":  # JoyCaption expects its system prompt
@@ -287,9 +289,7 @@ class Captioner:
                 if attempt == GEMINI_RETRIES - 1 or not config.is_transient_api_error(e):
                     raise
                 time.sleep(GEMINI_BACKOFF_S * (2 ** attempt))
-        if not resp.text:
-            raise RuntimeError(f"{self.spec.label}: empty response (content refusal?)")
-        return resp.text
+        return resp.text or ""
 
     # ---------- OpenAI-compatible backend (Groq, LM Studio, Ollama) ----------
 
@@ -314,11 +314,11 @@ class Captioner:
                 )
             headers["Authorization"] = f"Bearer {key}"
 
-        model = self.model or self._first_served_model(headers)
+        self.model = self.model or self._first_served_model(headers)
         data, mime = config.api_image(image_path, CLOUD_CAPTION_MAX_SIDE)
         b64 = base64.b64encode(data).decode()
         payload = {
-            "model": model,
+            "model": self.model,
             "max_tokens": self.spec.max_tokens,
             "temperature": 0.6,
             "messages": [
@@ -337,12 +337,14 @@ class Captioner:
             r = httpx.post(f"{self.spec.base_url}/chat/completions", json=payload,
                            headers=headers, timeout=120)
             self._last_request = time.monotonic()
-            if r.status_code == 429:  # rate limited: back off and retry
-                time.sleep(5 * (attempt + 1))
-                continue
-            r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
-        raise RuntimeError(f"{self.spec.label}: still rate-limited after 4 attempts")
+            if r.status_code not in config._TRANSIENT_STATUS or attempt == 3:
+                break
+            time.sleep(5 * (attempt + 1))  # rate limited or overloaded
+        if r.is_error:  # raise_for_status() would hide the provider's own explanation
+            raise httpx.HTTPStatusError(
+                f"{self.spec.label}: HTTP {r.status_code}: {r.text[:300]}",
+                request=r.request, response=r)
+        return r.json()["choices"][0]["message"].get("content") or ""
 
     def _first_served_model(self, headers: dict) -> str:
         try:
@@ -360,7 +362,10 @@ class Captioner:
 
 
 def _clean(text: str) -> str:
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)  # reasoning models
+    # Reasoning models. Some servers eat the opening tag; a reply cut off at the token
+    # limit never closes it, and all of that is thinking, not a caption.
+    text = re.sub(r"^.*</think>", "", text, flags=re.S)
+    text = re.sub(r"<think>.*", "", text, flags=re.S)
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"^(here is|here's|caption:|tags:|sure[,!.]?)\s*", "", text, flags=re.I)
     return text.strip().strip('"')
@@ -423,11 +428,12 @@ def parse_blacklist(text: str) -> list[str]:
     return out
 
 
-def drop_blacklisted_tags(caption: str, blacklist: list[str], style: str) -> str:
+def drop_blacklisted_tags(caption: str, blacklist: list[str], style: str,
+                          has_trigger: bool = True) -> str:
     """Remove blacklisted tags from a comma-separated tag caption.
 
-    A no-op for prose (`style` not a tag style) or an empty list. The first tag
-    is the trigger and is always kept — the drop-list is for noisy descriptor
+    A no-op for prose (`style` not a tag style) or an empty list. With a trigger
+    the first tag is the trigger and is always kept: the drop-list is for noisy descriptor
     tags a tagger loves (`simple background`, `signature`, `watermark`), not the
     identity token. Matching is on the normalized form, so casing/underscores
     don't matter.
@@ -437,7 +443,7 @@ def drop_blacklisted_tags(caption: str, blacklist: list[str], style: str) -> str
     drop = set(blacklist)
     parts = [p.strip() for p in caption.split(",") if p.strip()]
     kept = [p for i, p in enumerate(parts)
-            if i == 0 or p.lower().replace("_", " ") not in drop]
+            if (i == 0 and has_trigger) or p.lower().replace("_", " ") not in drop]
     return ", ".join(kept)
 
 
@@ -522,13 +528,15 @@ def finalize_caption(raw: str, trigger: str, character_name: str, aliases: list[
     trigger-first with **no** alias→name replacement: there is no "the woman"→name
     mapping for a look or an object, so only the trigger is placed first.
     """
+    trigger, character_name = trigger.strip(), character_name.strip()
     if style in ("tags", "e621"):
         return _finalize_tags(raw, trigger)
     caption = strip_absences(raw)
     if dataset_type == "character" and character_name:
         # Replace generic nouns the VLM used for the subject with the real name
         for alias in aliases:
-            caption = re.sub(rf"\bthe {re.escape(alias)}\b", character_name, caption, flags=re.I)
+            caption = re.sub(rf"\bthe {re.escape(alias)}\b", lambda _: character_name,
+                             caption, flags=re.I)
     lead = re.match(rf"{re.escape(trigger)}(?!\w)", caption, flags=re.I) if trigger else None
     if lead:
         # The trigger's exact casing is the token the LoRA learns and the validation
@@ -650,7 +658,7 @@ def caption_images(
             if style not in ("tags", "e621") and dataset_type != "style":
                 cap_text = " ".join(filter(None, (cap_text, tone_sentence(p, cap_text))))
             # Drop noisy tags before affixes so a fixed prefix/suffix survives.
-            cap_text = drop_blacklisted_tags(cap_text, drop, style)
+            cap_text = drop_blacklisted_tags(cap_text, drop, style, bool(trigger.strip()))
             final = apply_affixes(cap_text, prefix, suffix, style)
             items.append((p, final))
             if on_item is not None:

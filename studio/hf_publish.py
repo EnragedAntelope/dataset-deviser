@@ -14,11 +14,12 @@ is I/O-free and unit-tested; the network path is exercised only on a real publis
 from __future__ import annotations
 
 import re
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
 from studio.config import list_images, settings
-from studio.package import LOCAL_ONLY, gps_warning  # shared with the export zip
+from studio.package import gps_warning, shared_files  # shared with the export zip
 
 
 class HFPublishError(Exception):
@@ -75,8 +76,8 @@ def publish_dataset(
 ) -> str:
     """Create (if needed) and upload a dataset folder to the Hub. Returns its URL.
 
-    Private by default. Requires a write token (HF_TOKEN). Only the files inside
-    `ds_dir` are uploaded, minus the ones in `LOCAL_ONLY`.
+    Private by default. Requires a write token (HF_TOKEN). Uploads the same files the
+    export zip holds (`package.shared_files`), from a temporary copy.
     """
     ds_dir = Path(ds_dir)
     if not ds_dir.is_dir():
@@ -105,9 +106,11 @@ def publish_dataset(
         progress(f"[warning] {gps}")
     api.create_repo(repo_id, repo_type="dataset", private=private, exist_ok=True)
     progress(f"Uploading {ds_dir.name} to {repo_id}...")
-    api.upload_folder(folder_path=str(ds_dir), repo_id=repo_id, repo_type="dataset",
-                      ignore_patterns=LOCAL_ONLY,
-                      commit_message="Upload LoRA dataset (Dataset Deviser)")
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, data in shared_files(ds_dir):
+            (Path(tmp) / name).write_bytes(data)
+        api.upload_folder(folder_path=tmp, repo_id=repo_id, repo_type="dataset",
+                          commit_message="Upload LoRA dataset (Dataset Deviser)")
     url = f"https://huggingface.co/datasets/{repo_id}"
     progress(f"Published: {url}")
     return url

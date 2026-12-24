@@ -125,6 +125,18 @@ def preprocess_sources(
     return reports
 
 
+def _retire_sidecars(image: Path) -> None:
+    """Rename what described the image a regenerate just replaced: its caption and its
+    face crop. "Skip captioned" would keep the old caption and ④ would export both.
+    Renamed to .old rather than deleted: the caption may be hand-written."""
+    from studio.faces import CROP_PREFIX
+
+    face = image.with_name(CROP_PREFIX + image.name)
+    for old in (image.with_suffix(".txt"), face, face.with_suffix(".txt")):
+        if old.is_file():
+            old.replace(old.with_name(old.name + ".old"))
+
+
 def generate_shots(
     sources: list[Path],
     shots: list[Shot],
@@ -195,6 +207,7 @@ def generate_shots(
         progress(f"[{i}/{len(todo)}] {shot.id} ({engine_key})...")
         try:
             engine.generate(shot_sources, shot, out, seed)
+            _retire_sidecars(out)
             share = LOCAL_CROPS.get(shot.id) if engine_key == "comfyui" else None
             if share:
                 crop_center(out, share)

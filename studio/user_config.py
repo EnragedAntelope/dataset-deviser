@@ -28,13 +28,14 @@ def load_user_config() -> dict[str, Any]:
 
 
 def save_user_config(data: dict[str, Any]) -> None:
-    """Merge `data` into the saved settings and write atomically-ish."""
+    """Merge `data` into the saved settings and write them atomically: a half-written
+    file reads as {}, which would drop every saved setting."""
     current = load_user_config()
     current.update(data)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    USER_SETTINGS_FILE.write_text(
-        json.dumps(current, indent=2, default=str), encoding="utf-8"
-    )
+    tmp = USER_SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(current, indent=2, default=str), encoding="utf-8")
+    tmp.replace(USER_SETTINGS_FILE)
 
 
 def get_trainer_path(trainer: str) -> str:

@@ -56,9 +56,9 @@ GENERATE_BACKOFF_S = 2.0
 MODEL_CACHE_FILE = MODEL_CACHE_FILE
 
 
-def _load_model_cache() -> list[dict] | None:
+def _load_model_cache(allow_stale: bool = False) -> list[dict] | None:
     """Thin wrapper around the config cache, kept here for testability."""
-    return load_cloud_model_cache()
+    return load_cloud_model_cache(allow_stale)
 
 
 def _save_model_cache(models: list[dict]) -> None:
@@ -180,7 +180,7 @@ def list_image_models(force_refresh: bool = False) -> list[tuple[str, str]]:
     except Exception:
         # Live pull failed; try stale cache as a last resort before falling
         # back to the static dict.
-        stale = _load_model_cache()
+        stale = _load_model_cache(allow_stale=True)
         if stale:
             return _labelled([m["model_id"] for m in stale])
 
@@ -243,7 +243,7 @@ def list_caption_models(force_refresh: bool = False) -> list[tuple[str, str]]:
             save_caption_model_cache(found)
             return _plain([f["model_id"] for f in found])
     except Exception:
-        stale = load_caption_model_cache()
+        stale = load_caption_model_cache(allow_stale=True)
         if stale:
             return _plain([m["model_id"] for m in stale])
 
@@ -259,6 +259,14 @@ def shot_aspect(shot: Shot) -> str | None:
     if shot.kind == "angle" and shot.framing == "full":
         return "2:3"
     return None
+
+
+def _refusal_reason(resp) -> str:
+    """Why Gemini sent no image, in its own words (PROHIBITED_CONTENT, ...)."""
+    reasons = [getattr(getattr(resp, "prompt_feedback", None), "block_reason", None),
+               *(getattr(c, "finish_reason", None) for c in resp.candidates or [])]
+    named = [getattr(r, "name", str(r)) for r in reasons if r]
+    return ", ".join(["refused", *(n for n in named if n != "STOP")])
 
 
 class GeminiEngine:
@@ -300,20 +308,18 @@ class GeminiEngine:
                         image_config=image_config,
                     ),
                 )
-                for cand in resp.candidates or []:
-                    for part in cand.content.parts or []:
-                        if getattr(part, "inline_data", None) and part.inline_data.data:
-                            out_path.parent.mkdir(parents=True, exist_ok=True)
-                            out_path.write_bytes(part.inline_data.data)
-                            return out_path
+                # A blocked candidate has no content at all, only a finish_reason.
+                parts_back = [p for c in resp.candidates or []
+                              for p in getattr(c.content, "parts", None) or []]
+                for part in parts_back:
+                    if getattr(part, "inline_data", None) and part.inline_data.data:
+                        out_path.parent.mkdir(parents=True, exist_ok=True)
+                        out_path.write_bytes(part.inline_data.data)
+                        return out_path
                 # No image part usually means a content refusal
-                text = "".join(
-                    p.text or ""
-                    for c in (resp.candidates or [])
-                    for p in (c.content.parts or [])
-                    if getattr(p, "text", None)
-                )
-                raise GenerationError(f"no image returned ({text[:200] or 'refused'})")
+                text = "".join(getattr(p, "text", None) or "" for p in parts_back)
+                raise GenerationError(
+                    f"no image returned ({text[:200] or _refusal_reason(resp)})")
             except GenerationError as e:
                 last_err = e
                 break  # refusals don't get better with a retry

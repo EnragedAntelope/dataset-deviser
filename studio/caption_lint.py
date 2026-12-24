@@ -21,6 +21,7 @@ to an estimate offline). Everything else is unit-tested string logic.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -120,6 +121,8 @@ def lint_captions(
     """
     pairs = list(pairs)
     trig = _norm(trigger)
+    # Anywhere, not first: a fixed prefix (Pony's score_9) goes ahead of the trigger.
+    has_trigger = re.compile(rf"(?<!\w){re.escape(trig)}(?!\w)")
     report = LintReport(total=len(pairs))
     seen: dict[str, list[str]] = {}
     for name, caption in pairs:
@@ -129,7 +132,7 @@ def lint_captions(
             continue
         if len(_words(text)) < min_words:
             report.short.append(name)
-        if trig and not _norm(text).startswith(trig):
+        if trig and not has_trigger.search(_norm(text)):
             report.missing_trigger.append(name)
         if clip_limit:
             count, report.clip_exact = clip_tokens(text)

@@ -396,6 +396,7 @@ CAPTIONERS_BY_KEY["groq-qwen3.6"] = CAPTIONERS_BY_KEY["groq-qwen"]
 CLOUD_IMAGE_PRICES = {
     "gemini-3-pro-image": 0.134,  # Nano Banana Pro (1K-2K), 5 character refs
     "gemini-nano-banana-2.1": 0.034,  # Nano Banana 2.1 (1K), 4 character refs
+    "gemini-nano-banana-3": 0.034,  # Nano Banana 3 (1K), 2026-12; not A/B tested for Auto
     "gemini-3.1-flash-image": 0.067,  # Nano Banana 2 (1K), 4 character refs
     "gemini-3.1-flash-lite-image": 0.034,  # Nano Banana 2 Lite (1K only)
     "gemini-2.5-flash-image": 0.039,  # Nano Banana (1K)
@@ -426,15 +427,16 @@ CAPTION_MODEL_CACHE_FILE = CACHE_DIR / "gemini_caption_models.json"
 MODEL_CACHE_TTL_HOURS = 24
 
 
-def _load_model_cache_file(path: Path) -> list[dict] | None:
-    """Return cached model entries from `path` if it exists and is fresh."""
+def _load_model_cache_file(path: Path, allow_stale: bool = False) -> list[dict] | None:
+    """Cached model entries from `path`; None when missing, unreadable, or (unless
+    `allow_stale`) older than the TTL."""
     if not path.exists():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         cached_at = datetime.fromisoformat(data["cached_at"])
         age = datetime.now(tz=timezone.utc) - cached_at
-        if age > timedelta(hours=MODEL_CACHE_TTL_HOURS):
+        if age > timedelta(hours=MODEL_CACHE_TTL_HOURS) and not allow_stale:
             return None
         return data.get("models", [])
     except Exception:
@@ -453,9 +455,9 @@ def _save_model_cache_file(path: Path, models: list[dict]) -> None:
     )
 
 
-def load_cloud_model_cache() -> list[dict] | None:
+def load_cloud_model_cache(allow_stale: bool = False) -> list[dict] | None:
     """Return cached image-model entries if the cache exists and is fresh."""
-    return _load_model_cache_file(MODEL_CACHE_FILE)
+    return _load_model_cache_file(MODEL_CACHE_FILE, allow_stale)
 
 
 def save_cloud_model_cache(models: list[dict]) -> None:
@@ -463,9 +465,9 @@ def save_cloud_model_cache(models: list[dict]) -> None:
     _save_model_cache_file(MODEL_CACHE_FILE, models)
 
 
-def load_caption_model_cache() -> list[dict] | None:
+def load_caption_model_cache(allow_stale: bool = False) -> list[dict] | None:
     """Return cached Gemini caption-model entries if fresh."""
-    return _load_model_cache_file(CAPTION_MODEL_CACHE_FILE)
+    return _load_model_cache_file(CAPTION_MODEL_CACHE_FILE, allow_stale)
 
 
 def save_caption_model_cache(models: list[dict]) -> None:
@@ -499,6 +501,12 @@ class Settings(BaseSettings):
     target_long_side: int = 1024
     default_engine: str = "gemini"
     default_captioner: str = "qwen3vl"
+
+    @field_validator("comfy_url")
+    @classmethod
+    def _no_trailing_slash(cls, v: str) -> str:
+        # Callers append "/prompt"; ComfyUI answers "//prompt" with a 404.
+        return v.strip().rstrip("/")
 
     @field_validator("default_captioner")
     @classmethod
@@ -612,6 +620,26 @@ def list_images(folder: Path) -> list[Path]:
 
 
 _PASSTHROUGH_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
+# Pillow's names for the blocks that can say who, where or when.
+_PRIVATE_INFO = {"exif", "xmp", "comment", "photoshop"}
+
+
+def strip_png_text(data: bytes) -> bytes:
+    """PNG bytes without their text chunks; the pixels are not re-encoded.
+
+    A ComfyUI PNG carries its whole graph there (prompt, reference file name, model
+    names) and a Preprocess PNG its source's file name, so no copy that leaves the
+    machine may keep them. Anything that is not a PNG comes back unchanged.
+    """
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data
+    out, i = [data[:8]], 8
+    while i + 8 <= len(data):
+        end = i + 12 + int.from_bytes(data[i:i + 4], "big")
+        if data[i + 4:i + 8] not in (b"tEXt", b"iTXt", b"zTXt"):
+            out.append(data[i:end])
+        i = end
+    return b"".join(out)
 
 
 def api_image(path: Path, max_side: int) -> tuple[bytes, str]:
@@ -619,26 +647,32 @@ def api_image(path: Path, max_side: int) -> tuple[bytes, str]:
 
     Every API path used to send raw file bytes labelled image/png: a JPEG went out
     mislabelled and a 12 MP phone photo went out whole. A file already small enough
-    in a format every provider reads is sent untouched; anything else is re-encoded
+    in a format every provider reads is sent as it is; anything else is re-encoded
     (PNG when it has alpha, else JPEG q95) after an EXIF-aware Lanczos downscale.
+    No metadata is ever sent: a phone photo's EXIF holds where it was taken (and its
+    rotation, which the providers ignore), so a file with any is re-encoded too.
     """
     from PIL import Image, ImageOps
 
     with Image.open(path) as im:
         mime = _PASSTHROUGH_FORMATS.get(im.format or "")
-        if mime and max(im.size) <= max_side:
-            return path.read_bytes(), mime
+        private = _PRIVATE_INFO & set(im.info)
+        if mime and max(im.size) <= max_side and (not private or (
+                mime == "image/png" and "exif" not in private)):
+            return strip_png_text(path.read_bytes()), mime
+        icc = im.info.get("icc_profile") if im.mode in ("RGB", "RGBA") else None
         img = ImageOps.exif_transpose(im)
     if img.mode.startswith("I;16"):  # 16-bit grey: convert() would clip it to white
         img = img.convert("I").point(lambda v: v / 256, "L")
     # has_transparency_data also catches a palette image's tRNS transparency.
     img = img.convert("RGBA" if img.has_transparency_data else "RGB")
     img.thumbnail((max_side, max_side), Image.LANCZOS)
+    img.info = {}  # Pillow writes some of it back out (a JPEG comment, for one)
     buf = io.BytesIO()
     if img.mode == "RGBA":
-        img.save(buf, "PNG")
+        img.save(buf, "PNG", icc_profile=icc)
         return buf.getvalue(), "image/png"
-    img.save(buf, "JPEG", quality=95)
+    img.save(buf, "JPEG", quality=95, icc_profile=icc)
     return buf.getvalue(), "image/jpeg"
 
 

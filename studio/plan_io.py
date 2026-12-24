@@ -15,9 +15,15 @@ import yaml
 from studio.shotplan import Shot
 
 
+def plan_path(path: Path) -> Path:
+    """`path` with .yaml added unless it has it. Added, not swapped in: with_suffix
+    turned both "hero v1.2" and "hero v1.3" into "hero v1.yaml"."""
+    return path if path.suffix.lower() in {".yaml", ".yml"} else path.with_name(path.name + ".yaml")
+
+
 def save_plan(shots: list[Shot], path: Path) -> Path:
     """Write `shots` to `path` as YAML. Returns the path written."""
-    path = path.with_suffix(".yaml") if path.suffix.lower() not in {".yaml", ".yml"} else path
+    path = plan_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = [s.model_dump() for s in shots]
     path.write_text(

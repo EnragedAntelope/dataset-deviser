@@ -65,7 +65,9 @@ def _combo_options(class_type: str, input_key: str) -> list[str]:
     try:
         info = httpx.get(f"{settings.comfy_url}/object_info/{class_type}",
                          timeout=30).json()
-        options = info[class_type]["input"]["required"][input_key][0]
+        spec = info[class_type]["input"]["required"][input_key]
+        # Older nodes: [[names], {...}]. Newer: ["COMBO", {"options": [names]}].
+        options = spec[0] if isinstance(spec[0], list) else spec[1]["options"]
     except Exception:
         return []
     if isinstance(options, list):

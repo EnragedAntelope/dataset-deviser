@@ -118,6 +118,13 @@ def _check_caption_style(style: str) -> str:
     return style
 
 
+def _check_captioner(captioner: str) -> None:
+    from studio.config import CAPTIONERS_BY_KEY
+
+    if captioner not in CAPTIONERS_BY_KEY:
+        raise typer.BadParameter(f"--captioner must be one of {list(CAPTIONERS_BY_KEY)}")
+
+
 def _check_dataset_type(dataset_type: str) -> str:
     """Validate --dataset-type so a typo fails fast, not silently."""
     from studio.config import DATASET_TYPES
@@ -352,6 +359,7 @@ def caption(
 
     style = _check_caption_style(caption_style)
     dtype = _check_dataset_type(dataset_type)
+    _check_captioner(captioner)
     try:
         model_override, spec_overrides = resolve_captioner_config(captioner, model)
     except CaptionerConfigError as e:
@@ -371,7 +379,7 @@ def caption(
 def lint(
     folder: Path = typer.Argument(..., exists=True, file_okay=False,
                                   help="Folder of captioned images to analyze"),
-    trigger: str = typer.Option("", help="Trigger expected first in every caption"),
+    trigger: str = typer.Option("", help="Trigger expected in every caption"),
 ):
     """Advisory caption health + tag-frequency report for a folder (standalone).
 
@@ -529,10 +537,13 @@ def build(
     identity = "identity" if randomize_outfits else _check_identity(identity)
     if trainer and trainer not in TRAINER_MODELS:
         raise typer.BadParameter(f"--trainer must be one of {list(TRAINER_MODELS)}")
+    presets = [m.key for m in TRAINER_MODELS.get(trainer, [])]
+    if model and model not in presets:  # a typo used to fall back to the first preset
+        raise typer.BadParameter(f"--model for {trainer} must be one of {presets}" if trainer
+                                 else "--model needs --trainer")
     # An unconfigured custom endpoint would otherwise fail only after generation.
-    from studio.captioner import CAPTIONERS_BY_KEY, CaptionerConfigError, resolve_captioner_config
-    if captioner not in CAPTIONERS_BY_KEY:
-        raise typer.BadParameter(f"--captioner must be one of {list(CAPTIONERS_BY_KEY)}")
+    from studio.captioner import CaptionerConfigError, resolve_captioner_config
+    _check_captioner(captioner)
     try:
         resolve_captioner_config(captioner)
     except CaptionerConfigError as e:
@@ -701,7 +712,8 @@ def custom_endpoint(
         "", "--key-env",
         help="Name of the environment variable holding the API key (not the key itself)"),
     spacing: float = typer.Option(
-        0.0, "--spacing", help="Minimum seconds between requests (rate-limit spacing)"),
+        None, "--spacing",
+        help="Minimum seconds between requests (rate-limit spacing; 0 = none)"),
 ) -> None:
     """Show or set the custom OpenAI-compatible captioner (--captioner custom).
 
@@ -718,7 +730,7 @@ def custom_endpoint(
 
     cfg = user_config.get_custom_captioner()
 
-    if not base_url and not model and not key_env and not spacing:
+    if not base_url and not model and not key_env and spacing is None:
         if not cfg.get("base_url"):
             typer.echo("No custom endpoint configured yet.")
             typer.echo(
@@ -741,7 +753,7 @@ def custom_endpoint(
     user_config.set_custom_captioner(
         final_base_url, final_model,
         key_env.strip() or cfg.get("api_key_env", ""),
-        spacing or cfg.get("min_interval_s", 0.0),
+        cfg.get("min_interval_s", 0.0) if spacing is None else spacing,
     )
     typer.echo("Saved.")
     typer.echo(
@@ -760,4 +772,21 @@ if __name__ == "__main__":
     # line raised UnicodeEncodeError, ending the whole batch mid-run.
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")
-    app()
+
+    from studio.comfy_api import ComfyError
+    from studio.config import api_status_code, friendly_api_error
+    from studio.engines.base import GenerationError
+    from studio.hf_publish import HFPublishError
+
+    # These already say what went wrong and what to do; a traceback buries it.
+    try:
+        app()
+    except Exception as e:
+        if api_status_code(e):  # a cloud SDK's or httpx's HTTP error
+            message = friendly_api_error(e)
+        elif isinstance(e, (RuntimeError, ComfyError, GenerationError, HFPublishError)):
+            message = str(e)
+        else:
+            raise
+        typer.echo(f"Error: {message}", err=True)
+        sys.exit(1)
