@@ -113,7 +113,8 @@ studio/
                         + README.txt); records dataset_type, a detected caption_style,
                         ① provenance and held-out photos in metadata.json; `holdout=N`
                         copies the N largest real photos to `<dataset>-heldout/`;
-                        zip_dataset() bundles a folder into a .zip;
+                        zip_dataset() bundles a folder into a .zip; shared_files() is
+                        what a zip or an HF publish may contain;
                         resolve_export_items() classifies candidates by caption sidecar
                         state (ready/empty/missing) — shared by the UI gate and the CLI
   shot_style.py         The medium ②'s prompts ask for: SHOT_STYLES (match |
@@ -524,6 +525,9 @@ quietly gets someone else's value.
   failures — which is what makes "Generate/regenerate UNCHECKED shots" the resume path.
   Every stage MUST call `JOB.start()` before its loop, or a stop left over from the
   previous run cancels the next one instantly.
+- **A regenerated shot retires its sidecars (0.24.1).** `_retire_sidecars` renames the replaced
+  image's caption and `face-` crop to `.old`: "Skip captioned" kept the old caption and Export
+  shipped it with the new image. Renamed, not deleted, because the caption may be hand-written.
 - **The Stop button must be wired `queue=False`.** With Gradio's default queued dispatch
   the click waits its turn *behind the very job it is meant to interrupt*, so it only runs
   once that job has finished on its own — i.e. it does nothing, slowly.
@@ -795,8 +799,11 @@ quietly gets someone else's value.
   ② references keep their background (0.19).
 - **Every image sent to an API goes through `config.api_image()`.** Cloud generation, Gemini and
   OpenAI-compatible captioning used to send raw file bytes labelled `image/png` whatever they
-  were, with no size cap. `api_image` passes PNG/JPEG/WebP within the limit through untouched,
-  otherwise downscales and encodes PNG (alpha) or JPEG q95, and returns the true mime. Limits:
+  were, with no size cap. `api_image` passes PNG/JPEG/WebP within the limit through as they are,
+  otherwise downscales and encodes PNG (alpha) or JPEG q95, and returns the true mime. Since
+  0.24.1 no metadata goes along: PNG text chunks are cut out losslessly (`strip_png_text`), and a
+  file with EXIF, XMP or a comment is re-encoded upright with its colour profile kept. A small
+  phone photo used to be sent with its GPS location, and sideways. Limits:
   2048 for generation references, 1536 for cloud captions; local VLMs get 1024 (the training size).
 - **Update check is best-effort by design.** `update_check.py` hits the GitHub releases
   API on `demo.load` (not at process start, so it can't slow down launch), caches the
@@ -830,7 +837,8 @@ quietly gets someone else's value.
 - **Groq Qwen3.8 is a reasoning model.** Its spec sets `extra_params={"reasoning_effort":
   "none"}` to switch off the `<think>` scratchpad (otherwise the token budget is spent
   on reasoning and the caption comes back empty/truncated), and `_clean()` strips any
-  residual `<think>` tags. 429s are retried with backoff. Groq meters tokens per minute
+  residual `<think>` text, closed or not; a reply with nothing left fails that image. 429s and
+  5xx are retried with backoff. Groq meters tokens per minute
   (8K on the base tier) and a captioned image costs ~2.6K, so `min_interval_s` is 20 s and
   `max_tokens` stays ~400. The key is `groq-qwen`; the pre-0.17.3 `groq-qwen3.6` (model shut
   down 2026-09-14) stays as an alias so a saved `.env` keeps working.
@@ -920,7 +928,8 @@ quietly gets someone else's value.
 - **Advisories are honest heuristics, never a rewrite or a block.** `quality.composition_flags`
   labels exposure/contrast outliers (dark/bright/low-contrast) from luminance mean/std — it does
   **not** claim semantic framing (face/bust/body/back), which would need a detector. `caption_
-  lint.py` flags empty / too-short / trigger-missing / byte-identical captions and, for tag
+  lint.py` flags empty / too-short / trigger-missing (anywhere in the caption, since a fixed
+  prefix goes ahead of the trigger) / byte-identical captions and, for tag
   datasets only, near-ubiquitous tags. `dedupe.find_near_duplicate_groups` groups images within a
   Hamming distance (default 5, a ④ slider). All never edit or block; all call sites wrap them in
   try/except so an unreadable folder degrades to no report. Two lint choices keep it trustworthy:
@@ -1470,6 +1479,9 @@ ordered by benefit-to-cost.
   Stripping on export would re-encode (a quality cost) or need a lossless EXIF rewrite. The cheap
   half shipped in 0.23.1: export (UI and CLI) and HF publish name the files carrying GPS before
   anything is shared. Stripping stays open; revisit if users publish raw phone photos.
+- **A/B Nano Banana 3 for Auto (②).** `gemini-nano-banana-3` (December 2026, the same price as
+  2.1) is in the price table and can be picked, but Auto's order rests on an A/B it was not in.
+  Run the 0.17.3 comparison with it before moving it up `IMAGE_MODEL_PREFERENCE`.
 - **Attention-only defaults from an A/B (⑤).** 0.24.0 ships the toggle off everywhere; the
   likeness evidence for it is anecdotal and per-model. Turn it on for a preset only when an A/B
   on that model shows a gain.
@@ -1661,8 +1673,9 @@ Kept in sync with the code so the repo blurb is accurate. Current copy (refreshe
 - **Dependency floors are security floors.** The setup scripts install without `-U`, so a raised
   floor in `requirements.txt` is what moves an existing install off a vulnerable version. Check
   with `pip-audit -r requirements.txt` before each release (and the floors themselves with
-  `--no-deps`). Still open (pip-audit clean otherwise as of 0.23.1): Pillow 12.3's CVEs on
-  Python 3.10 only (see above).
+  `--no-deps`). Still open (pip-audit clean otherwise as of 0.24.1): Pillow 12.3's CVEs on
+  Python 3.10 only (see above), and CVE-2026-137940 in Pillow 13.0.0 (a crash in `ImageMath`,
+  which this app never calls; no fixed release yet).
 - **Costs and content are the user's responsibility**, stated in-app (header banner + "Costs & your
   responsibility" accordion) and in the README. Cloud calls bill the user's own key; custom
   endpoints bill whatever provider the user points at. No charges flow through this project.
@@ -1675,13 +1688,16 @@ Kept in sync with the code so the repo blurb is accurate. Current copy (refreshe
   reads the write token only from `HF_TOKEN` (never persisted). It uploads every image in the
   dataset folder to a remote host — the in-app notice states the user is responsible for the rights
   to that content and for HF's terms. Once uploaded, content may be cached/indexed even if later
-  deleted. Since 0.22.1 `LOCAL_ONLY` keeps `metadata.json`, the Train tab's configs and
-  `validation/`, and `.lora-studio/` off the Hub: they hold absolute local paths (the user's
-  account name and folder layout). Since 0.23.0 the list lives in `package.py` and the export
-  zip leaves the same files out, since a zip is made to be shared. Images, captions, `metadata.jsonl` and `README.txt` go up.
-  Images exported verbatim keep their own EXIF (a JPEG straight from a phone can carry GPS); Preprocess's
-  PNGs carry only the `dd_source` chunk (source file name, size, capture time). Since 0.23.1 export
-  and publish name the GPS-tagged files (a warning, not a block); see Future ideas.
+  deleted. A publish and the export zip hold the same files, `package.shared_files`: top-level
+  images, captions, `metadata.jsonl` and readmes. Everything else stays: `metadata.json`, the
+  Train tab's configs and `validation/` hold absolute local paths (the user's account name and
+  folder layout). Until 0.24.1 this was a list of what to leave out, and each new local file
+  (`onetrainer.json`, `.caption-backup/`) leaked until someone added it. Keep it an allowlist.
+  PNG text chunks are cut from the shared copy: a ComfyUI shot carries its whole graph there
+  (prompt, reference file name, model names) and Preprocess's PNGs the `dd_source` chunk (source
+  file name, size, capture time). The local dataset keeps them; ⑤ reads `dd_source`.
+  Images exported verbatim keep their own EXIF (a JPEG straight from a phone can carry GPS).
+  Since 0.23.1 export and publish name the GPS-tagged files (a warning, not a block); see Future ideas.
   `publish_dataset`'s `[warning]` lines (GPS, an already-public repo) are kept in the UI result,
   not only flashed on the progress bar.
 - Local model weights come from Hugging Face as safetensors; the WD/Z3D taggers download an ONNX

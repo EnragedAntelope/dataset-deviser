@@ -10,17 +10,25 @@ import json
 import re
 import shutil
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
-from fnmatch import fnmatch
 from pathlib import Path
 
-# Files that stay on this machine (HF publish and the zip leave them out):
-# metadata.json and the Train configs hold absolute local paths (the user's account
-# name, folder layout); the hand-off sidecar is local state. The images, captions,
-# metadata.jsonl and README.txt are the dataset.
-LOCAL_ONLY = ["metadata.json", ".lora-studio/*", "validation/*", "*.yaml", "*.toml"]
+from studio.config import IMAGE_EXTS, strip_png_text
+
+# What a zip or an HF publish contains: the images, captions, metadata.jsonl and the
+# readmes. A list of what goes in, not of what stays out: metadata.json, every Train
+# config, the hand-off sidecar and the caption backups hold local paths or old text,
+# and each new one of those used to leak until someone listed it.
+SHARED_EXTS = IMAGE_EXTS | {".txt", ".jsonl", ".md"}
+
+
+def shared_files(ds_dir: Path) -> Iterator[tuple[str, bytes]]:
+    """(name, bytes) of each file that may leave this machine, PNG text removed."""
+    for f in sorted(Path(ds_dir).iterdir()):
+        if f.is_file() and f.suffix.lower() in SHARED_EXTS:
+            yield f.name, strip_png_text(f.read_bytes())
 
 
 def slugify(name: str) -> str:
@@ -52,9 +60,10 @@ def _write_image(src: Path, dst: Path) -> None:
     if src.suffix.lower() not in _REENCODE:
         shutil.copy2(src, dst)
         return
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im)  # the PNG has no rotation tag to carry it
         im.convert("RGBA" if "A" in im.getbands() else "RGB").save(dst, "PNG")
 
 
@@ -251,9 +260,9 @@ def zip_dataset(ds_dir: Path) -> Path:
     """Zip a packaged dataset folder into a sibling `<name>.zip` (non-clobbering).
 
     Entries are stored under the dataset folder's own name, so it extracts into a
-    tidy folder rather than a pile of loose files. Only files inside `ds_dir` are
-    added, and arcnames are derived from `ds_dir` (never absolute), so the archive
-    has no path-traversal surface. Convenient for uploading to a cloud trainer.
+    tidy folder rather than a pile of loose files. Only the dataset itself goes in
+    (see SHARED_EXTS), and arcnames are derived from `ds_dir` (never absolute), so the
+    archive has no path-traversal surface. Convenient for uploading to a cloud trainer.
     """
     ds_dir = Path(ds_dir)
     if not ds_dir.is_dir():
@@ -263,9 +272,7 @@ def zip_dataset(ds_dir: Path) -> Path:
     while zip_path.exists():  # never clobber an existing archive
         n += 1
         zip_path = ds_dir.parent / f"{ds_dir.name}-{n}.zip"
-    files = sorted(p for p in ds_dir.rglob("*") if p.is_file() and not any(
-        fnmatch(p.relative_to(ds_dir).as_posix(), pat) for pat in LOCAL_ONLY))
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in files:
-            zf.write(f, arcname=f"{ds_dir.name}/{f.relative_to(ds_dir).as_posix()}")
+        for name, data in shared_files(ds_dir):
+            zf.writestr(f"{ds_dir.name}/{name}", data)
     return zip_path

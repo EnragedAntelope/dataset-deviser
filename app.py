@@ -1014,7 +1014,8 @@ def do_test_caption(folder: str, selected: list[str], captioner_key: str,
         cap.unload()
     caption = finalize_caption(raw, trigger, name, SUBJECT_ALIASES, style=style,
                                dataset_type=dataset_type)
-    caption = drop_blacklisted_tags(caption, parse_blacklist(blacklist), style)
+    caption = drop_blacklisted_tags(caption, parse_blacklist(blacklist), style,
+                                    bool(trigger.strip()))
     return apply_affixes(caption, prefix, suffix, style)
 
 
@@ -1563,14 +1564,12 @@ def do_save_plan(plan_df: pd.DataFrame, plan_name: str) -> str:
 
 
 def do_load_plan(plan_name: str):
-    from studio.plan_io import load_plan
+    from studio.plan_io import load_plan, plan_path
 
     name = plan_name.strip()
     if not name:
         raise gr.Error("Enter the name of a saved plan to load.")
-    path = settings.shot_plans_dir / name
-    if not path.suffix:
-        path = path.with_suffix(".yaml")
+    path = plan_path(settings.shot_plans_dir / name)
     if not path.exists():
         raise gr.Error(f"No plan file at {path}")
     try:
@@ -2655,7 +2654,9 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                                      info="Where the NN.png/NN.txt dataset folder is written.")
             exp_zip = gr.Checkbox(
                 value=False, label="Also save a .zip of the dataset",
-                info="A single archive next to the folder — handy for uploading to a cloud trainer.")
+                info="A single archive next to the folder, handy for uploading to a cloud "
+                     "trainer. Images, captions and readme only: files with paths from "
+                     "this PC (metadata.json, train configs) stay out.")
             exp_ilb = gr.Checkbox(
                 value=False, label="Prepare for Idiot LoRa Builder",
                 info="Writes a ratings sidecar into the dataset folder so Idiot LoRa "
@@ -2676,7 +2677,7 @@ with gr.Blocks(title="Dataset Deviser") as demo:
                     "following [Hugging Face's terms](https://huggingface.co/terms-of-service). "
                     "Needs a **write** token in `.env` as `HF_TOKEN` "
                     "([create one](https://huggingface.co/settings/tokens)). Nothing is uploaded "
-                    "until you click the button.")
+                    "until you click the button, and then only the images, captions and readme.")
                 exp_ds_dir = gr.Textbox(label="Dataset folder to publish (auto-filled by ④ Export)")
                 with gr.Row():
                     exp_hf_repo = gr.Textbox(label="Dataset name (or owner/name)",

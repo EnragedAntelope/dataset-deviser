@@ -65,7 +65,8 @@ def plan(folder: Path, find: str, replace: str, regex: bool = False,
             continue
         old = _read(txt)
         try:
-            new, hits = pat.subn(replace, old)
+            # Without regex the replacement is plain text too: a backslash stays one.
+            new, hits = pat.subn(replace if regex else lambda _: replace, old)
         except (re.error, IndexError) as e:  # a bad \1 in the replacement
             raise ValueError(f"Bad replacement text: {e}") from e
         if hits:

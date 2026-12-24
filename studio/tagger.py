@@ -181,9 +181,9 @@ class Tagger:
     def _preprocess(self, image_path: Path):
         """White-pad to square, resize, RGB->BGR, float32 0-255 (the WD/Z3D recipe)."""
         import numpy as np
-        from PIL import Image
+        from PIL import Image, ImageOps
 
-        img = Image.open(image_path)
+        img = ImageOps.exif_transpose(Image.open(image_path))
         if img.mode in ("RGBA", "LA", "P"):
             canvas = Image.new("RGBA", img.size, (255, 255, 255, 255))
             canvas.alpha_composite(img.convert("RGBA"))
